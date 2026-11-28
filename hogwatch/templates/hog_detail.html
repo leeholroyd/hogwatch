@@ -22,45 +22,14 @@
 
 <div class="card">
   <h3>Weight chart</h3>
-  {% if weights %}
-  {% set vals = [] %}{% for w in weights %}{% set _ = vals.append(w.grams) %}{% endfor %}
-  {% set minv = vals|min %}{% set maxv = vals|max %}
-  {% if minv == maxv %}{% set minv = minv - 1 %}{% set maxv = maxv + 1 %}{% endif %}
-  {% set target = target %}
-  {% set tmin = minv if minv < target else target %}
-  {% set tmax = maxv if maxv > target else target %}
-  {% if tmin == tmax %}{% set tmin = tmin-1 %}{% set tmax = tmax+1 %}{% endif %}
-  {% set points = [] %}
-  {% for w in weights %}
-    {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
-    {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
-    {% set _ = points.append('%.1f,%.1f'|format(x,y)) %}
-  {% endfor %}
-  <svg class="chart" viewBox="0 0 300 175" xmlns="http://www.w3.org/2000/svg">
-    <line x1="10" y1="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" stroke="#2e7d32" stroke-dasharray="4" />
-    <text x="292" y="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#2e7d32">target</text>
-    <polyline fill="none" stroke="#1976d2" stroke-width="2" points="{{ points|join(' ') }}" />
-    {% for w in weights %}
-      {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
-      {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
-      <circle cx="{{ x }}" cy="{{ y }}" r="4" fill="#1976d2" stroke="#fff" stroke-width="1.5">
-        <title>{{ w.weighed_at }}: {{ w.grams }}g{% if w.note %} — {{ w.note }}{% endif %}</title>
-      </circle>
-    {% endfor %}
-    {% if weights|length > 0 %}
-      <text x="10" y="162" font-size="8" fill="#666">{{ weights[0].weighed_at }}</text>
-      <text x="290" y="162" font-size="8" fill="#666" text-anchor="end">{{ weights[-1].weighed_at }}</text>
-    {% endif %}
-  </svg>
-  <div>Target release weight: {{ target }}g · Overwinter threshold: {{ overwinter }}g</div>
-  {% else %}
-  <div>No weights yet.</div>
-  {% endif %}
+  <div id="weight-section">
+    {% include "partials/weight_section.html" %}
+  </div>
 </div>
 
 <div class="card">
   <h3>Quick weigh</h3>
-  <form method="post" action="{{ root_path }}/weigh">
+  <form method="post" action="{{ root_path }}/weigh" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-section" hx-swap="innerHTML">
     <input type="hidden" name="hog_id" value="{{ hog.id }}">
     <label>Grams</label>
     <input type="number" step="0.1" name="grams" required>
@@ -70,10 +39,6 @@
     <input name="note">
     <button class="btn" type="submit">Save weight</button>
   </form>
-</div>
-
-<div class="card" id="weight-list">
-  {% include "partials/weight_list.html" %}
 </div>
 
 <div class="card">

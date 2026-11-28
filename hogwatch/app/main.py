@@ -276,7 +276,23 @@ def partial_weight(request: Request, hog_id: int = Form(...), grams: float = For
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
     hog = models.get_hedgehog(hog_id)
     weights = models.list_weights(hog_id)
-    return templates.TemplateResponse(request, "partials/weight_list.html", ctx(request, hog=hog, weights=weights))
+    target = models.get_target_weight()
+    overwinter = models.get_overwinter_threshold()
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, hog=hog, weights=weights, target=target, overwinter=overwinter))
+
+
+@app.post("/partials/weights/{weight_id}/delete", response_class=HTMLResponse)
+def partial_delete_weight(request: Request, weight_id: int):
+    w = models.get_weight(weight_id)
+    if not w:
+        raise HTTPException(404)
+    hog_id = w["hedgehog_id"]
+    models.delete_weight(weight_id)
+    hog = models.get_hedgehog(hog_id)
+    weights = models.list_weights(hog_id)
+    target = models.get_target_weight()
+    overwinter = models.get_overwinter_threshold()
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, hog=hog, weights=weights, target=target, overwinter=overwinter))
 
 
 @app.post("/partials/note", response_class=HTMLResponse)
