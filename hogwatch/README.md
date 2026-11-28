@@ -14,7 +14,7 @@ release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
 - Archive with season stats (calendar year) and search by name/tag
 - CSV export of hedgehogs, weights and care notes
 - Daily SQLite backup to `/data/backups`, keeping 14
-- Auth via forwarded user header (Pocket ID / OIDC upstream)
+- Auth via forwarded user header (Pocket ID / OIDC upstream, or HA ingress `X-Remote-User-Name`)
 
 ## Stack
 
@@ -27,8 +27,8 @@ release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
 ```sh
 cd hogwatch
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-DATA_DIR=/tmp/hogwatch-data SEED=true python3 seed.py
+pip install -r requirements.txt -r requirements-dev.txt
+DATA_DIR=/tmp/hogwatch-data python3 seed.py
 DATA_DIR=/tmp/hogwatch-data python3 -m uvicorn main:app --reload
 ```
 
