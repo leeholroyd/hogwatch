@@ -4,6 +4,7 @@ import sqlite3
 import datetime
 
 from .db import db, now_iso, today, get_settings_row
+from .settings import settings
 
 VALID_SEX = ("unknown", "male", "female")
 VALID_AGE = ("hoglet", "juvenile", "adult")
@@ -121,6 +122,11 @@ def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> 
         return hog_id
 
 
+def delete_hedgehog(hog_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM hedgehogs WHERE id=?", (hog_id,))
+
+
 def get_hedgehog(hog_id: int):
     with db() as conn:
         row = conn.execute("SELECT * FROM hedgehogs WHERE id=?", (hog_id,)).fetchone()
@@ -147,8 +153,27 @@ def get_hedgehog_by_tag(tag: str):
         return _row_to_dict(row)
 
 
-def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None) -> list[dict]:
-    q = "SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label FROM hedgehogs h"
+def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None, overdue_days: int = None) -> list[dict]:
+    if overdue_days is None:
+        overdue_days = settings.weigh_overdue_days if False else 2
+    # read from runtime settings without DB
+    try:
+        overdue_days = settings.weigh_overdue_days
+    except Exception:
+        overdue_days = overdue_days or 2
+    q = """
+    WITH ranked AS (
+      SELECT hedgehog_id, grams, weighed_at,
+             ROW_NUMBER() OVER (PARTITION BY hedgehog_id ORDER BY weighed_at DESC, id DESC) AS rn
+      FROM weight_entries
+    )
+    SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label,
+           r1.grams AS latest_weight, r1.weighed_at AS latest_weighed_at,
+           r2.grams AS prev_weight
+    FROM hedgehogs h
+    LEFT JOIN ranked r1 ON r1.hedgehog_id = h.id AND r1.rn = 1
+    LEFT JOIN ranked r2 ON r2.hedgehog_id = h.id AND r2.rn = 2
+    """
     params = []
     conds = []
     if status and status != "all":
@@ -167,19 +192,22 @@ def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = Non
     with db() as conn:
         rows = conn.execute(q, params).fetchall()
         hogs = [_row_to_dict(r) for r in rows]
-        # enrich with latest weight + change
         for hog in hogs:
-            w = latest_weight(hog["id"])
-            hog["latest_weight"] = w["grams"] if w else None
-            hog["latest_weighed_at"] = w["weighed_at"] if w else None
-            # previous
-            weights = list_weights(hog["id"])
-            if len(weights) >= 2:
-                hog["weight_change"] = weights[-1]["grams"] - weights[-2]["grams"]
-            else:
-                hog["weight_change"] = None
+            hog["weight_change"] = (hog["latest_weight"] - hog["prev_weight"]) if (hog.get("latest_weight") is not None and hog.get("prev_weight") is not None) else None
             hog["days_in_care"] = days_in_care(hog)
-            hog["weigh_overdue"] = is_weigh_overdue(hog)
+            # overdue check using cached latest_weighed_at
+            if hog["status"] == "in_care":
+                w = hog.get("latest_weighed_at")
+                if not w:
+                    hog["weigh_overdue"] = True
+                else:
+                    try:
+                        d = datetime.date.fromisoformat(w)
+                        hog["weigh_overdue"] = (datetime.date.today() - d).days >= overdue_days
+                    except Exception:
+                        hog["weigh_overdue"] = False
+            else:
+                hog["weigh_overdue"] = False
         return hogs
 
 
@@ -210,9 +238,7 @@ def is_weigh_overdue(hog: dict) -> bool:
 
 
 def settings_weigh_overdue() -> int:
-    with db() as conn:
-        row = get_settings_row(conn)
-        return int(row["weigh_overdue_days"]) if row else 2
+    return int(settings.weigh_overdue_days)
 
 
 def update_hedgehog(hog_id: int, data: dict, photo_path: str = None) -> None:
@@ -345,15 +371,38 @@ def get_weight(weight_id: int):
 
 
 def update_weight(weight_id: int, grams: float, weighed_at: str = None, note=None) -> None:
+    try:
+        if float(grams) <= 0:
+            raise ValueError("weight must be positive")
+    except (ValueError, TypeError):
+        raise ValueError("invalid weight")
+    if weighed_at is not None:
+        try:
+            datetime.date.fromisoformat(weighed_at)
+        except ValueError:
+            raise ValueError("invalid date")
+        if weighed_at > today():
+            raise ValueError("weigh date cannot be in the future")
+    # sync intake entry if needed
     with db() as conn:
+        row = conn.execute("SELECT hedgehog_id, note FROM weight_entries WHERE id=?", (weight_id,)).fetchone()
         if weighed_at is None:
             conn.execute("UPDATE weight_entries SET grams=?, note=? WHERE id=?", (float(grams), note, weight_id))
         else:
             conn.execute("UPDATE weight_entries SET grams=?, weighed_at=?, note=? WHERE id=?", (float(grams), weighed_at, note, weight_id))
+        if row and row["note"] == "intake weight":
+            # sync hedgehog intake fields
+            if weighed_at is not None:
+                conn.execute("UPDATE hedgehogs SET intake_weight_g=?, intake_date=?, updated_at=? WHERE id=?", (float(grams), weighed_at, now_iso(), row["hedgehog_id"]))
+            else:
+                conn.execute("UPDATE hedgehogs SET intake_weight_g=?, updated_at=? WHERE id=?", (float(grams), now_iso(), row["hedgehog_id"]))
 
 
 def delete_weight(weight_id: int) -> None:
     with db() as conn:
+        row = conn.execute("SELECT hedgehog_id, note FROM weight_entries WHERE id=?", (weight_id,)).fetchone()
+        if row and row["note"] == "intake weight":
+            raise ValueError("cannot delete the intake weight entry")
         conn.execute("DELETE FROM weight_entries WHERE id=?", (weight_id,))
 
 
@@ -436,8 +485,8 @@ def archive_hogs(search: str = None, year: int = None) -> list[dict]:
         s = f"%{search}%"
         params += [s, s, s, s]
     if year:
-        q += " AND strftime('%Y', h.outcome_date)=?"
-        params.append(str(year))
+        q += " AND h.outcome_date >= ? AND h.outcome_date < ?"
+        params += [f"{year}-01-01", f"{year+1}-01-01"]
     q += " ORDER BY h.outcome_date DESC, h.id DESC"
     with db() as conn:
         rows = conn.execute(q, params).fetchall()
@@ -456,24 +505,24 @@ def season_stats(year: int = None) -> dict:
         year = datetime.date.today().year
     with db() as conn:
         total = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE strftime('%Y', intake_date)=?", (str(year),)
+            "SELECT COUNT(*) c FROM hedgehogs WHERE intake_date >= ? AND intake_date < ?", (f"{year}-01-01", f"{year+1}-01-01")
         ).fetchone()["c"]
         released = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', intake_date)=?",
-            (str(year),),
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status IN ('released','archived') AND intake_date >= ? AND intake_date < ?",
+            (f"{year}-01-01", f"{year+1}-01-01"),
         ).fetchone()["c"]
         died = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status='died' AND strftime('%Y', intake_date)=?",
-            (str(year),),
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status='died' AND intake_date >= ? AND intake_date < ?",
+            (f"{year}-01-01", f"{year+1}-01-01"),
         ).fetchone()["c"]
         transferred = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status='transferred' AND strftime('%Y', intake_date)=?",
-            (str(year),),
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status='transferred' AND intake_date >= ? AND intake_date < ?",
+            (f"{year}-01-01", f"{year+1}-01-01"),
         ).fetchone()["c"]
         # avg stay for released
         rows = conn.execute(
-            "SELECT intake_date, outcome_date FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', intake_date)=? AND outcome_date IS NOT NULL",
-            (str(year),),
+            "SELECT intake_date, outcome_date FROM hedgehogs WHERE status IN ('released','archived') AND intake_date >= ? AND intake_date < ? AND outcome_date IS NOT NULL",
+            (f"{year}-01-01", f"{year+1}-01-01"),
         ).fetchall()
         stays = []
         for r in rows:
@@ -549,12 +598,8 @@ def export_csv() -> str:
 
 
 def get_target_weight() -> float:
-    with db() as conn:
-        row = get_settings_row(conn)
-        return float(row["target_release_weight_g"]) if row else 1000.0
+    return float(settings.target_release_weight_g)
 
 
 def get_overwinter_threshold() -> float:
-    with db() as conn:
-        row = get_settings_row(conn)
-        return float(row["overwinter_weight_threshold_g"]) if row else 1200.0
+    return float(settings.overwinter_weight_threshold_g)

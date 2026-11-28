@@ -99,8 +99,10 @@ def get_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA cache_size = -20000")
+    conn.execute("PRAGMA temp_store = MEMORY")
     try:
-        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
     except Exception:
         pass
     return conn
@@ -123,6 +125,14 @@ def init_db() -> None:
     os.makedirs(settings.data_dir, exist_ok=True)
     os.makedirs(settings.photos_dir, exist_ok=True)
     os.makedirs(settings.backups_dir, exist_ok=True)
+    # persistent pragmas
+    try:
+        c = sqlite3.connect(settings.db_path)
+        c.execute("PRAGMA journal_mode = WAL")
+        c.execute("PRAGMA optimize")
+        c.close()
+    except Exception:
+        pass
     with db() as conn:
         conn.executescript(SCHEMA)
         conn.executescript(INDEXES)
@@ -161,6 +171,31 @@ def sync_settings_from_db() -> None:
             settings.backup_keep = int(row["backup_keep"])
     except Exception:
         pass
+
+
+def update_settings_partial(data: dict) -> None:
+    if not data:
+        return
+    allowed = {"target_release_weight_g", "overwinter_weight_threshold_g", "weigh_overdue_days", "photo_max_px", "backup_keep"}
+    cols = [k for k in data if k in allowed]
+    if not cols:
+        return
+    with db() as conn:
+        sets = ", ".join(f"{c}=?" for c in cols)
+        vals = [data[c] for c in cols]
+        vals.append(1)
+        conn.execute(f"UPDATE settings SET {sets} WHERE id=?", vals)
+        # sync runtime
+        if "target_release_weight_g" in data:
+            settings.target_release_weight_g = float(data["target_release_weight_g"])
+        if "overwinter_weight_threshold_g" in data:
+            settings.overwinter_weight_threshold_g = float(data["overwinter_weight_threshold_g"])
+        if "weigh_overdue_days" in data:
+            settings.weigh_overdue_days = int(data["weigh_overdue_days"])
+        if "photo_max_px" in data:
+            settings.photo_max_px = int(data["photo_max_px"])
+        if "backup_keep" in data:
+            settings.backup_keep = int(data["backup_keep"])
 
 
 def update_settings_row(data: dict) -> None:

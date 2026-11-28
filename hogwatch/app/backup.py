@@ -31,14 +31,18 @@ def _backup_once():
         dst = os.path.join(settings.backups_dir, f"hogwatch-{stamp}.db")
         src_conn = sqlite3.connect(settings.db_path, timeout=30)
         dst_conn = sqlite3.connect(dst)
-        with dst_conn:
-            src_conn.backup(dst_conn)
-        dst_conn.close()
-        src_conn.close()
+        try:
+            with dst_conn:
+                src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
         # verify
         vconn = sqlite3.connect(dst)
-        vconn.execute("PRAGMA integrity_check").fetchone()
+        check = vconn.execute("PRAGMA integrity_check").fetchone()
         vconn.close()
+        if not check or check[0] != "ok":
+            raise RuntimeError("backup integrity check failed")
         # prune
         files = sorted(glob.glob(os.path.join(settings.backups_dir, "hogwatch-*.db")))
         keep = max(1, settings.backup_keep)
@@ -76,4 +80,8 @@ def run_backup_now():
 
 
 def last_backup_status():
+    if _last_backup.get("status") == "never":
+        files = sorted(glob.glob(os.path.join(settings.backups_dir, "hogwatch-*.db")))
+        if files:
+            return {"status": "ok", "path": files[-1], "error": None, "at": None}
     return dict(_last_backup)

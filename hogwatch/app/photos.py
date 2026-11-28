@@ -18,7 +18,13 @@ def _validate_and_open(file_storage):
     except Exception:
         raise ValueError("invalid image file")
     img = ImageOps.exif_transpose(img)
-    img = img.convert("RGB")
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        img = img.convert("RGBA")
+        background = Image.new("RGB", img.size, (255, 255, 255))
+        background.paste(img, mask=img.split()[3])
+        img = background
+    else:
+        img = img.convert("RGB")
     return img
 
 
@@ -31,12 +37,16 @@ def save_photo(file_storage, base: str) -> str:
     filename = f"{safe}.jpg"
     dest = os.path.join(settings.photos_dir, filename)
     img = _validate_and_open(file_storage)
-    max_px = settings.photo_max_px
-    img.thumbnail((max_px, max_px))
+    try:
+        img.draft("RGB", (settings.photo_max_px, settings.photo_max_px))
+    except Exception:
+        pass
+    max_px = max(1, settings.photo_max_px)
+    img.thumbnail((max_px, max_px), reducing_gap=2.0)
     img.save(dest, "JPEG", quality=85, optimize=True)
     # thumbnail
     thumb = img.copy()
-    thumb.thumbnail((240, 240))
+    thumb.thumbnail((240, 240), reducing_gap=2.0)
     thumb.save(os.path.join(settings.photos_dir, f"thumb_{filename}"), "JPEG", quality=80, optimize=True)
     return filename
 
