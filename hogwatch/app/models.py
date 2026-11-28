@@ -5,6 +5,7 @@ from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Boolean, T
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 
+# This will be imported from database.py
 Base = declarative_base()
 
 # Location Model
@@ -99,7 +100,7 @@ class WeightEntry(Base):
     def __repr__(self):
         return f"<WeightEntry(id={self.id}, hog_id={self.hog_id})>"
 
-# Pydantic Models for API responses (these were already defined in your original code)
+# Pydantic Models for API responses (these are already defined in your original code)
 class LocationBase(BaseModel):
     name: str
     address: Optional[str] = None

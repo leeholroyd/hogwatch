@@ -3,16 +3,16 @@ from sqlalchemy.orm import Session
 from typing import List
 import os
 
-# Import models and database directly
-from .models import Base, engine, SessionLocal
+# Import database components properly
+from .database import engine, SessionLocal, Base
 from .location_service import get_locations, create_location, get_location_hedgehogs, get_location_transfer_history, get_location_incoming_transfers
 from .hedgehog_service import get_hedgehogs, get_hedgehog, create_hedgehog, update_hedgehog, get_hedgehogs_by_location, get_hedgehogs_in_care_at_location
 from .transfer_service import get_transfers, create_transfer, complete_transfer, get_hedgehog_transfers, get_location_transfers
 
-app = FastAPI(title="Hogwatch", description="Hedgehog Rescue Management System")
-
-# Initialize database
+# Create tables
 Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="Hogwatch", description="Hedgehog Rescue Management System")
 
 @app.get("/")
 async def root():
@@ -29,7 +29,8 @@ def create_new_location(location_data: dict, db: Session = Depends(SessionLocal)
     # Create a Location object from the data
     from .models import Location
     location = Location(**location_data)
-    return create_location(db, location).__dict__
+    result = create_location(db, location)
+    return result.__dict__
 
 @app.get("/locations/{location_id}/hedgehogs/", response_model=List[dict])
 def read_location_hedgehogs(location_id: int, db: Session = Depends(SessionLocal)):
@@ -56,7 +57,8 @@ def read_hedgehogs(skip: int = 0, limit: int = 100, db: Session = Depends(Sessio
 def create_new_hedgehog(hedgehog_data: dict, db: Session = Depends(SessionLocal)):
     from .models import Hedgehog
     hedgehog = Hedgehog(**hedgehog_data)
-    return create_hedgehog(db, hedgehog).__dict__
+    result = create_hedgehog(db, hedgehog)
+    return result.__dict__
 
 @app.get("/hedgehogs/{hedgehog_id}", response_model=dict)
 def read_hedgehog(hedgehog_id: int, db: Session = Depends(SessionLocal)):
@@ -89,17 +91,16 @@ def read_transfers(skip: int = 0, limit: int = 100, db: Session = Depends(Sessio
 def create_new_transfer(transfer_data: dict, db: Session = Depends(SessionLocal)):
     from .models import TransferLog
     transfer = TransferLog(**transfer_data)
-    return create_transfer(db, transfer).__dict__
+    result = create_transfer(db, transfer)
+    return result.__dict__
 
 @app.post("/transfers/{transfer_id}/complete/", response_model=dict)
 def complete_hedgehog_transfer(transfer_id: int, hedgehog_id: int, db: Session = Depends(SessionLocal)):
     success = complete_transfer(db, transfer_id, hedgehog_id)
     if not success:
         raise HTTPException(status_code=400, detail="Failed to complete transfer")
-    # Return the completed transfer
-    from .models import TransferLog
-    transfer = get_transfers(db, skip=0, limit=100)[0]  # This is a simplified approach
-    return transfer.__dict__
+    # Return a simple response
+    return {"status": "completed", "transfer_id": transfer_id, "hedgehog_id": hedgehog_id}
 
 @app.get("/hedgehogs/{hedgehog_id}/transfers/", response_model=List[dict])
 def read_hedgehog_transfers(hedgehog_id: int, db: Session = Depends(SessionLocal)):
