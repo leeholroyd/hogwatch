@@ -55,8 +55,9 @@ def test_change_status_and_archive():
         "intake_weight_g": 500,
     })
     models.change_status(hog_id, "released", outcome_date="2025-02-01", release_site="Wood")
+    models.change_status(hog_id, "archived", outcome_date="2025-02-01")
     hog = models.get_hedgehog(hog_id)
-    assert hog["status"] == "released"
+    assert hog["status"] == "archived"
     archived = models.archive_hogs()
     assert any(h["id"] == hog_id for h in archived)
 

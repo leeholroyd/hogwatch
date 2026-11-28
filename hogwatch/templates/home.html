@@ -6,8 +6,10 @@
   <button class="btn sm" type="submit">Search</button>
 </form>
 {% if overdue_count %}
-<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in the last {{ weigh_overdue_days if weigh_overdue_days is defined else 2 }} days</div>
+<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in the last {{ weigh_overdue_days }} days</div>
 {% endif %}
+
+<h2>In care</h2>
 {% for hog in hogs %}
 <div class="card">
   <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
@@ -33,5 +35,25 @@
 </div>
 {% else %}
 <div class="card empty">No hogs in care yet. <a href="{{ root_path }}/hogs/new">Add an intake</a>.</div>
+{% endfor %}
+
+<h2>Released</h2>
+{% for hog in released %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+    <h2 style="margin:0;"><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a></h2>
+    <span class="badge released">released</span>
+  </div>
+  <small style="color:var(--muted);">{{ hog.tag }} · released {{ hog.outcome_date or '' }}</small>
+  <div style="margin-top:8px;">⚖️ {{ hog.latest_weight or '—' }}g</div>
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+    <a class="btn sm ghost" href="{{ root_path }}/hogs/{{ hog.id }}">Detail</a>
+    <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive" style="display:inline;">
+      <button class="btn sm secondary" type="submit">Archive</button>
+    </form>
+  </div>
+</div>
+{% else %}
+<div class="card empty">No released hogs.</div>
 {% endfor %}
 {% endblock %}

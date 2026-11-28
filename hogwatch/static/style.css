@@ -93,8 +93,8 @@ main { max-width: 960px; margin: 0 auto; padding: 16px; }
 .btn:active { transform: translateY(1px); }
 .btn.secondary { background: #5c5c5c; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
 .btn.secondary:hover { background: #444; }
-.btn.danger { background: var(--danger); box-shadow: 0 2px 6px rgba(179,38,30,.25); }
-.btn.danger:hover { background: #8e1e18; }
+.btn.danger { background: #fdecea; color: var(--danger); box-shadow: none; border: 1px solid #f5c6c2; }
+.btn.danger:hover { background: #f8d7d4; }
 .btn.warn { background: var(--warn); box-shadow: 0 2px 6px rgba(178,106,0,.25); }
 .btn.warn:hover { background: #8a5300; }
 .btn.ghost { background: transparent; color: var(--accent); box-shadow: none; border: 1px solid var(--border); }

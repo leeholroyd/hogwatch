@@ -39,7 +39,7 @@
   {% if hog %}
   <label>Status</label>
   <select name="status">
-    {% for s in ['in_care','released','transferred','died'] %}
+    {% for s in ['in_care','released','archived','transferred','died'] %}
     <option value="{{ s }}" {% if hog.status==s %}selected{% endif %}>{{ s }}</option>
     {% endfor %}
   </select>

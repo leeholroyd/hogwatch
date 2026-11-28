@@ -7,7 +7,7 @@ from .db import db, now_iso, today, get_settings_row
 
 VALID_SEX = ("unknown", "male", "female")
 VALID_AGE = ("hoglet", "juvenile", "adult")
-VALID_STATUS = ("in_care", "released", "transferred", "died")
+VALID_STATUS = ("in_care", "released", "archived", "transferred", "died")
 VALID_NOTE_TYPES = ("feeding", "treatment", "observation", "cleaning")
 
 
@@ -310,7 +310,7 @@ def move_hog(hog_id: int, hutch_id) -> None:
 
 
 def archive_hogs(search: str = None, year: int = None) -> list[dict]:
-    q = "SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label FROM hedgehogs h WHERE h.status IN ('released','transferred','died')"
+    q = "SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label FROM hedgehogs h WHERE h.status IN ('archived','transferred','died')"
     params = []
     if search:
         q += " AND (h.name LIKE ? OR h.tag LIKE ? OR h.outcome_date LIKE ? OR h.intake_date LIKE ?)"
@@ -340,7 +340,7 @@ def season_stats(year: int = None) -> dict:
             "SELECT COUNT(*) c FROM hedgehogs WHERE strftime('%Y', intake_date)=?", (str(year),)
         ).fetchone()["c"]
         released = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status='released' AND strftime('%Y', outcome_date)=?",
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', outcome_date)=?",
             (str(year),),
         ).fetchone()["c"]
         died = conn.execute(

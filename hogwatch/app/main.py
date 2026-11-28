@@ -81,8 +81,9 @@ def healthz():
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, q: str = ""):
     hogs = models.list_hedgehogs(status="in_care", search=q or None)
+    released = models.list_hedgehogs(status="released", search=q or None)
     overdue = [h for h in hogs if h.get("weigh_overdue")]
-    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, q=q, overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
+    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, released=released, q=q, overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
 
 
 # ---------- intake ----------
@@ -212,6 +213,11 @@ async def update_hog(
 def update_status(request: Request, hog_id: int, status: str = Form(...), outcome_date: str = Form(""), release_site: str = Form("")):
     models.change_status(hog_id, status, outcome_date or None, release_site or None)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+@app.post("/hogs/{hog_id}/archive")
+def archive_hog(request: Request, hog_id: int):
+    models.change_status(hog_id, "archived", outcome_date=db.today())
+    return RedirectResponse(url=u(request, "/"), status_code=303)
 
 
 # ---------- weigh-in ----------
