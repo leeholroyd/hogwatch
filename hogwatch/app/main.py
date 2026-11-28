@@ -122,7 +122,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.1.17", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.1.18", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -308,7 +308,7 @@ def home(request: Request, q: str = "", all_released: int = 0):
 @app.get("/hogs/new", response_class=HTMLResponse)
 def new_hog_form(request: Request):
     hutches = models.list_hutches()
-    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action=u(request, "/hogs")))
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action="/hogs"))
 
 
 @app.post("/hogs")
@@ -416,7 +416,7 @@ def edit_hog_form(request: Request, hog_id: int):
     if not hog:
         raise HTTPException(404)
     hutches = models.list_hutches()
-    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=u(request, f"/hogs/{hog_id}")))
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=f"/hogs/{hog_id}"))
 
 
 @app.post("/hogs/{hog_id}")
