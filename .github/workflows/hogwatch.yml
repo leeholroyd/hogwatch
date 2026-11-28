@@ -52,6 +52,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - id: version
+        run: echo "version=$(grep '^version:' hogwatch/config.yaml | awk '{print $2}')" >> $GITHUB_OUTPUT
+
       - uses: docker/metadata-action@v5
         id: meta
         with:
@@ -59,6 +62,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha
+            type=raw,value=${{ steps.version.outputs.version }}
             type=ref,event=tag
 
       - uses: docker/build-push-action@v6
