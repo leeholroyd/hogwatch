@@ -31,5 +31,25 @@
   {% block content %}{% endblock %}
 </main>
 <footer>hogwatch — hedgehog rescue log</footer>
+<div id="toast" role="alert" aria-live="assertive" hidden></div>
+<script>
+(function () {
+  var toast = document.getElementById("toast"), timer;
+  function show(msg) {
+    toast.textContent = msg; toast.hidden = false;
+    clearTimeout(timer); timer = setTimeout(function () { toast.hidden = true; }, 7000);
+  }
+  document.addEventListener("htmx:responseError", function (e) {
+    var text = e.detail.xhr.responseText || "", msg = "That didn't work - please try again.";
+    try { msg = JSON.parse(text).detail || msg; }
+    catch (_) {
+      var plain = (new DOMParser().parseFromString(text, "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
+      if (plain) msg = plain.replace(/^Invalid input\s*/, "").slice(0, 200);
+    }
+    show(msg);
+  });
+  document.addEventListener("htmx:sendError", function () { show("Connection problem - please try again."); });
+})();
+</script>
 </body>
 </html>

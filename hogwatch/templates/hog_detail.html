@@ -37,6 +37,7 @@
   </div>
 </div>
 
+{% if hog.status != 'died' %}
 <div class="card">
   <h3>Quick weigh</h3>
   <form method="post" action="{{ root_path }}/weigh" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-section" hx-swap="innerHTML">
@@ -50,6 +51,7 @@
     <button class="btn" type="submit">Save weight</button>
   </form>
 </div>
+{% endif %}
 
 <div class="card">
   <h3>Photos</h3>

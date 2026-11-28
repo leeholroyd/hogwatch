@@ -283,3 +283,57 @@ def test_ha_option_csrf_trusted_origins_reaches_the_check(tmp_path, monkeypatch)
         assert r.status_code == 303
     finally:
         os.environ.pop("CSRF_TRUSTED_ORIGINS", None)
+
+
+# ---------- weights on released (and other non-died) hogs ----------
+def _hog_with_status(status):
+    hog_id = _new_hog()
+    if status != "in_care":
+        models.change_status(hog_id, status, outcome_date="2025-04-01")
+    return hog_id
+
+
+@pytest.mark.parametrize("status", ["in_care", "released", "archived", "transferred"])
+def test_can_add_weights_for_every_status_except_died(status):
+    hog_id = _hog_with_status(status)
+    before = len(models.list_weights(hog_id))
+    # the detail page's htmx quick-weigh form
+    r = client.post("/partials/weight", data={"hog_id": hog_id, "grams": 555, "weighed_at": "2025-05-01"},
+                    headers={"HX-Request": "true"})
+    assert r.status_code == 200
+    assert "555" in r.text                                   # chart + table refreshed with the new entry
+    # the standalone Weigh page
+    r = client.post("/weigh", data={"hog_id": hog_id, "grams": 560}, follow_redirects=False)
+    assert r.status_code == 303
+    assert len(models.list_weights(hog_id)) == before + 2
+    assert models.get_hedgehog(hog_id)["status"] == status   # weighing never changes the status
+
+
+def test_cannot_add_weight_to_a_hog_that_died_and_says_why():
+    hog_id = _hog_with_status("died")
+    for path in ("/partials/weight", "/weigh"):
+        r = client.post(path, data={"hog_id": hog_id, "grams": 300})
+        assert r.status_code == 400
+        assert "died" in r.text
+    assert client.post("/weigh", data={"hog_id": 999999, "grams": 300}).status_code == 404
+
+
+def test_weigh_page_preselects_a_released_hog_and_labels_it():
+    hog_id = _hog_with_status("released")
+    html = client.get(f"/weigh?hog_id={hog_id}").text
+    tag = models.get_hedgehog_row(hog_id)["tag"]
+    option = [l for l in html.splitlines() if f'value="{hog_id}"' in l]
+    assert option and "selected" in option[0] and tag in option[0] and "(released)" in option[0]
+    died = _hog_with_status("died")
+    assert f'value="{died}"' not in client.get(f"/weigh?hog_id={died}").text
+
+
+def test_detail_page_offers_weigh_form_unless_died():
+    for status, expected in (("in_care", True), ("released", True), ("archived", True), ("died", False)):
+        html = client.get(f"/hogs/{_hog_with_status(status)}").text
+        assert ("Quick weigh" in html) is expected, status
+
+
+def test_rejected_htmx_requests_are_shown_to_the_user_not_swallowed():
+    html = client.get("/").text
+    assert "htmx:responseError" in html and 'id="toast"' in html

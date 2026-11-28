@@ -174,3 +174,7 @@ footer { text-align: center; color: var(--muted); padding: 24px; font-size: .8re
   nav { gap: 4px; }
   nav a { font-size: .8rem; padding: 5px 10px; }
 }
+
+#toast { position: fixed; left: 12px; right: 12px; bottom: 16px; max-width: 560px; margin: 0 auto; z-index: 100;
+  background: #3b1f1d; color: #fff; padding: 14px 16px; border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.3); font-weight: 600; }
+#toast[hidden] { display: none; }

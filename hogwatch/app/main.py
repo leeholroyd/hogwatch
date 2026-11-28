@@ -122,7 +122,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.1.16", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.1.17", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -554,6 +554,16 @@ def archive_hog(request: Request, hog_id: int):
 
 
 # ---------- weigh-in ----------
+def _require_weighable(hog):
+    """Weights can be recorded for any hog (including released ones, e.g. post-release or after a
+    return to care) except one that has died."""
+    if not hog:
+        raise HTTPException(status_code=404, detail="Hog not found")
+    if hog.get("status") == "died":
+        raise HTTPException(status_code=400, detail="Can't add a weight to a hog that has died")
+    return hog
+
+
 @app.get("/weigh", response_class=HTMLResponse)
 @app.get("/weight", response_class=HTMLResponse)
 def weigh_form(request: Request, hog_id: Optional[int] = None):
@@ -561,17 +571,17 @@ def weigh_form(request: Request, hog_id: Optional[int] = None):
     selected = None
     if hog_id:
         cand = models.get_hedgehog_row(hog_id)
-        if cand and cand.get("status") == "in_care":
+        if cand and cand.get("status") != "died":
             selected = cand
+            if not any(h["id"] == cand["id"] for h in hogs):
+                hogs = [{"id": cand["id"], "tag": cand["tag"], "name": cand["name"], "status": cand["status"]}] + hogs
     return templates.TemplateResponse(request, "weigh.html", ctx(request, hogs=hogs, selected=selected))
 
 
 @app.post("/weigh")
 @app.post("/weight")
 def weigh_submit(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog or hog.get("status") != "in_care":
-        raise HTTPException(status_code=400, detail="Hog is not in care")
+    _require_weighable(models.get_hedgehog_row(hog_id))
     if not weighed_at:
         weighed_at = db.today()
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
@@ -609,9 +619,7 @@ def delete_weight_submit(request: Request, weight_id: int):
 
 @app.post("/partials/weight", response_class=HTMLResponse)
 def partial_weight(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog or hog.get("status") != "in_care":
-        raise HTTPException(status_code=400, detail="Hog is not in care")
+    _require_weighable(models.get_hedgehog_row(hog_id))
     if not weighed_at:
         weighed_at = db.today()
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))

@@ -6,7 +6,7 @@
   <label>Hog</label>
   <select name="hog_id" required>
     {% for h in hogs %}
-    <option value="{{ h.id }}" {% if selected and selected.id==h.id %}selected{% endif %}>{{ h.tag }} — {{ h.name or '' }}</option>
+    <option value="{{ h.id }}" {% if selected and selected.id==h.id %}selected{% endif %}>{{ h.tag }} — {{ h.name or '' }}{% if h.status and h.status != 'in_care' %} ({{ h.status|replace('_',' ') }}){% endif %}</option>
     {% endfor %}
   </select>
   <label>Grams</label>
