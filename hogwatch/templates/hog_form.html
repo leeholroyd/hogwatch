@@ -2,7 +2,7 @@
 {% block title %}Intake — hogwatch{% endblock %}
 {% block content %}
 <h1>{% if hog %}Edit {{ hog.tag }}{% else %}New intake{% endif %}</h1>
-<form method="post" action="{{ action }}" enctype="multipart/form-data">
+<form method="post" action="{{ root_path }}{{ action }}" enctype="multipart/form-data">
   <label>Name (optional)</label>
   <input name="name" value="{{ hog.name if hog else '' }}">
   <label>Intake date</label>
