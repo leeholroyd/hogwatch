@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from . import models, schemas
+from . import models
 from typing import List, Optional
 
 def get_hedgehogs(db: Session, skip: int = 0, limit: int = 100) -> List[models.Hedgehog]:
@@ -11,17 +11,17 @@ def get_hedgehog(db: Session, hedgehog_id: int) -> Optional[models.Hedgehog]:
 def get_hedgehogs_by_location(db: Session, location_id: int) -> List[models.Hedgehog]:
     return db.query(models.Hedgehog).filter(models.Hedgehog.current_location_id == location_id).all()
 
-def create_hedgehog(db: Session, hedgehog: schemas.HedgehogCreate) -> models.Hedgehog:
-    db_hedgehog = models.Hedgehog(**hedgehog.model_dump())
+def create_hedgehog(db: Session, hedgehog_data: dict) -> models.Hedgehog:
+    db_hedgehog = models.Hedgehog(**hedgehog_data)
     db.add(db_hedgehog)
     db.commit()
     db.refresh(db_hedgehog)
     return db_hedgehog
 
-def update_hedgehog(db: Session, hedgehog_id: int, hedgehog: schemas.HedgehogCreate) -> Optional[models.Hedgehog]:
+def update_hedgehog(db: Session, hedgehog_id: int, hedgehog_data: dict) -> Optional[models.Hedgehog]:
     db_hedgehog = db.query(models.Hedgehog).filter(models.Hedgehog.id == hedgehog_id).first()
     if db_hedgehog:
-        for key, value in hedgehog.model_dump().items():
+        for key, value in hedgehog_data.items():
             setattr(db_hedgehog, key, value)
         db.commit()
         db.refresh(db_hedgehog)

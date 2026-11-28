@@ -26,10 +26,7 @@ def read_locations(skip: int = 0, limit: int = 100, db: Session = Depends(Sessio
 
 @app.post("/locations/", response_model=dict)
 def create_new_location(location_data: dict, db: Session = Depends(SessionLocal)):
-    # Create a Location object from the data
-    from .models import Location
-    location = Location(**location_data)
-    result = create_location(db, location)
+    result = create_location(db, location_data)
     return result.__dict__
 
 @app.get("/locations/{location_id}/hedgehogs/", response_model=List[dict])
@@ -55,9 +52,7 @@ def read_hedgehogs(skip: int = 0, limit: int = 100, db: Session = Depends(Sessio
 
 @app.post("/hedgehogs/", response_model=dict)
 def create_new_hedgehog(hedgehog_data: dict, db: Session = Depends(SessionLocal)):
-    from .models import Hedgehog
-    hedgehog = Hedgehog(**hedgehog_data)
-    result = create_hedgehog(db, hedgehog)
+    result = create_hedgehog(db, hedgehog_data)
     return result.__dict__
 
 @app.get("/hedgehogs/{hedgehog_id}", response_model=dict)
@@ -69,9 +64,7 @@ def read_hedgehog(hedgehog_id: int, db: Session = Depends(SessionLocal)):
 
 @app.put("/hedgehogs/{hedgehog_id}", response_model=dict)
 def update_hedgehog_endpoint(hedgehog_id: int, hedgehog_data: dict, db: Session = Depends(SessionLocal)):
-    from .models import Hedgehog
-    hedgehog = Hedgehog(**hedgehog_data)
-    db_hedgehog = update_hedgehog(db, hedgehog_id, hedgehog)
+    db_hedgehog = update_hedgehog(db, hedgehog_id, hedgehog_data)
     if db_hedgehog is None:
         raise HTTPException(status_code=404, detail="Hedgehog not found")
     return db_hedgehog.__dict__
@@ -89,9 +82,7 @@ def read_transfers(skip: int = 0, limit: int = 100, db: Session = Depends(Sessio
 
 @app.post("/transfers/", response_model=dict)
 def create_new_transfer(transfer_data: dict, db: Session = Depends(SessionLocal)):
-    from .models import TransferLog
-    transfer = TransferLog(**transfer_data)
-    result = create_transfer(db, transfer)
+    result = create_transfer(db, transfer_data)
     return result.__dict__
 
 @app.post("/transfers/{transfer_id}/complete/", response_model=dict)
@@ -99,7 +90,6 @@ def complete_hedgehog_transfer(transfer_id: int, hedgehog_id: int, db: Session =
     success = complete_transfer(db, transfer_id, hedgehog_id)
     if not success:
         raise HTTPException(status_code=400, detail="Failed to complete transfer")
-    # Return a simple response
     return {"status": "completed", "transfer_id": transfer_id, "hedgehog_id": hedgehog_id}
 
 @app.get("/hedgehogs/{hedgehog_id}/transfers/", response_model=List[dict])
