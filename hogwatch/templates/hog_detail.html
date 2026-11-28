@@ -96,7 +96,7 @@
     {% for e in events %}
     <li style="padding:8px 0; border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center;">
       <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died'] else 'in_care' }}">{{ e.type }}</span>
-      <span style="flex:1;">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/{{ e.path }}" style="width:40px;height:40px;object-fit:cover;border-radius:6px;vertical-align:middle;">{% endif %}</span>
+      <span style="flex:1;">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/thumb_{{ e.path }}" loading="lazy" alt="photo" style="width:40px;height:40px;object-fit:cover;border-radius:6px;vertical-align:middle;">{% endif %}</span>
       <span style="color:var(--muted); font-size:.8rem;">{{ e.date }}</span>
     </li>
     {% endfor %}

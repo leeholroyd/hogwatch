@@ -12,11 +12,11 @@
   </select>
   <button class="btn" type="submit">Filter</button>
 </form>
-<div class="card">
+{% if stats %}<div class="card">
   <h3>Season stats ({{ stats.year }})</h3>
   <div>Admissions: {{ stats.admissions }} · Released: {{ stats.released }} · Transferred: {{ stats.transferred }} · Died: {{ stats.died }}</div>
   <div>Release rate: {{ stats.release_rate }}% · Avg stay: {{ stats.avg_stay_days }} days</div>
-</div>
+</div>{% endif %}
 {% for hog in hogs %}
 <div class="card">
   <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>

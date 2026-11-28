@@ -1,14 +1,14 @@
 import os
 import math
+import logging
 import datetime
 import ipaddress
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from urllib.parse import urlsplit
 from typing import Optional
 
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
-from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -23,44 +23,78 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
+logger = logging.getLogger("hogwatch")
+
+HA_INGRESS_GATEWAY = "172.30.32.2/32"
+
+
+def _load_ha_options() -> bool:
+    """Apply Home Assistant add-on options to runtime settings (before the DB is created).
+
+    Options only seed a fresh database; afterwards the in-app Settings page owns the values.
+    Returns True when running as an HA add-on.
+    """
+    options_path = os.path.join(settings.data_dir, "options.json")
+    if not os.path.exists(options_path):
+        return False
+    import json
+    try:
+        with open(options_path) as fh:
+            opts = json.load(fh)
+    except Exception as exc:
+        logger.error("could not read %s: %s", options_path, exc)
+        return True
+
+    def _num(key, lo, hi, cast):
+        if key not in opts:
+            return None
+        try:
+            v = cast(opts[key])
+            if not math.isfinite(v) or v < lo or v > hi:
+                raise ValueError("out of range")
+            return v
+        except (TypeError, ValueError) as exc:
+            logger.error("ignoring invalid add-on option %s=%r: %s", key, opts[key], exc)
+            return None
+
+    v = _num("target_release_weight_g", 1, 10000, float)
+    if v is not None:
+        settings.target_release_weight_g = v
+    v = _num("overwinter_weight_threshold_g", 1, 10000, float)
+    if v is not None:
+        settings.overwinter_weight_threshold_g = v
+    v = _num("weigh_overdue_days", 0, 365, int)
+    if v is not None:
+        settings.weigh_overdue_days = v
+    v = _num("backup_keep", 1, 365, int)
+    if v is not None:
+        settings.backup_keep = v
+    v = _num("photo_max_px", 64, 4096, int)
+    if v is not None:
+        settings.photo_max_px = v
+    if "auth_required" in opts:
+        settings.auth_required = bool(opts["auth_required"])
+    if isinstance(opts.get("auth_user_header"), str) and opts["auth_user_header"].strip():
+        settings.auth_user_header = opts["auth_user_header"].strip()
+    if isinstance(opts.get("backup_time"), str):
+        try:
+            backup._validate_time(opts["backup_time"])
+            settings.backup_time = opts["backup_time"]
+        except Exception:
+            logger.error("ignoring invalid add-on option backup_time=%r", opts["backup_time"])
+    if "seed" in opts:
+        settings.seed = bool(opts["seed"])
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app):
-    db.init_db()
-    options_path = os.path.join(settings.data_dir, "options.json")
-    if os.path.exists(options_path):
-        try:
-            import json
-            opts = json.load(open(options_path))
-            provided = {}
-            if "auth_required" in opts:
-                settings.auth_required = bool(opts["auth_required"])
-            if "auth_user_header" in opts:
-                settings.auth_user_header = str(opts["auth_user_header"])
-            if "target_release_weight_g" in opts:
-                settings.target_release_weight_g = float(opts["target_release_weight_g"])
-                provided["target_release_weight_g"] = settings.target_release_weight_g
-            if "overwinter_weight_threshold_g" in opts:
-                settings.overwinter_weight_threshold_g = float(opts["overwinter_weight_threshold_g"])
-                provided["overwinter_weight_threshold_g"] = settings.overwinter_weight_threshold_g
-            if "weigh_overdue_days" in opts:
-                settings.weigh_overdue_days = int(opts["weigh_overdue_days"])
-                provided["weigh_overdue_days"] = settings.weigh_overdue_days
-            if "backup_keep" in opts:
-                settings.backup_keep = int(opts["backup_keep"])
-                provided["backup_keep"] = settings.backup_keep
-            if "backup_time" in opts:
-                settings.backup_time = str(opts["backup_time"])
-            if "photo_max_px" in opts:
-                settings.photo_max_px = int(opts["photo_max_px"])
-                provided["photo_max_px"] = settings.photo_max_px
-            if "seed" in opts:
-                settings.seed = bool(opts["seed"])
-            existing = db.get_settings_row()
-            if existing is None and provided:
-                db.update_settings_row(provided)
-        except Exception:
-            pass
-    db.sync_settings_from_db()
+    is_ha = _load_ha_options()
+    if is_ha and not os.getenv("TRUSTED_PROXIES"):
+        # The Supervisor ingress gateway is the only client that can reach us in HA mode.
+        os.environ["TRUSTED_PROXIES"] = HA_INGRESS_GATEWAY
+    db.init_db()           # fresh DB is seeded from the (option/env) values above
+    db.sync_settings_from_db()  # existing DB wins over options/env afterwards
     if settings.seed:
         from . import seed
         seed.run()
@@ -73,13 +107,13 @@ async def lifespan(app):
     except Exception:
         pass
     try:
-        c = sqlite3.connect(settings.db_path)
-        c.execute("PRAGMA optimize")
-        c.close()
+        with closing(sqlite3.connect(settings.db_path)) as c:
+            c.execute("PRAGMA optimize")
     except Exception:
         pass
 
-app = FastAPI(title="hogwatch", version="0.1.12", lifespan=lifespan)
+
+app = FastAPI(title="hogwatch", version="0.1.13", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -113,7 +147,7 @@ async def ingress_middleware(request: Request, call_next):
     if raw:
         parts = urlsplit(raw)
         if parts.scheme == "" and parts.netloc == "" and raw.startswith("/") and not raw.startswith("//"):
-            if ".." not in raw.split("/") and "\\\\" not in raw and all(ord(c) >= 32 for c in raw):
+            if ".." not in raw.split("/") and "\\" not in raw and all(ord(c) >= 32 for c in raw):
                 ingress_path = raw.rstrip("/")
     request.state.ingress_path = ingress_path
     return await call_next(request)
@@ -625,7 +659,7 @@ def archive(request: Request, q: str = "", year: Optional[str] = None):
             year_int = current_year
             show_all = False
     hogs = models.archive_hogs(search=q or None, year=year_int)
-    stats = models.season_stats(year_int if year_int else current_year)
+    stats = models.season_stats(year_int) if year_int else None
     years = models.archive_years()
     return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years, current_year=current_year))
 

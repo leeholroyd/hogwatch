@@ -1,5 +1,5 @@
 name: hogwatch
-version: 0.1.12
+version: 0.1.13
 slug: hogwatch
 description: Hedgehog rescue patient log (intake to release)
 image: ghcr.io/leeholroyd/hogwatch
@@ -27,14 +27,16 @@ options:
   overwinter_weight_threshold_g: 1200
   weigh_overdue_days: 2
   backup_keep: 14
+  photo_max_px: 1200
   backup_time: "02:00"
   seed: false
 schema:
   auth_required: bool
   auth_user_header: str
-  target_release_weight_g: float
-  overwinter_weight_threshold_g: float
-  weigh_overdue_days: int
-  backup_keep: int
+  target_release_weight_g: float(1,10000)
+  overwinter_weight_threshold_g: float(1,10000)
+  weigh_overdue_days: int(0,365)
+  backup_keep: int(1,365)
+  photo_max_px: int(64,4096)
   backup_time: str
   seed: bool
