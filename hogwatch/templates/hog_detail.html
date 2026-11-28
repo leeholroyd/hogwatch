@@ -59,7 +59,14 @@
     <div style="position:relative;">
       <img src="{{ root_path }}/photos/{{ ph.path }}" alt="photo" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);">
       <div style="font-size:.75rem; color:var(--muted); margin-top:4px;">{{ ph.taken_at }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
-      <form method="post" action="{{ root_path }}/photos/{{ ph.id }}/delete" style="position:absolute; top:4px; right:4px;">
+      {% if ph.path != hog.photo_path %}
+      <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/profile" style="position:absolute; bottom:28px; right:4px;">
+        <button class="btn sm ghost" type="submit" style="padding:2px 6px; min-height:24px; font-size:.7rem;">Set profile</button>
+      </form>
+      {% else %}
+      <span class="badge in_care" style="position:absolute; bottom:28px; right:4px; font-size:.65rem;">Profile</span>
+      {% endif %}
+      <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/delete" style="position:absolute; top:4px; right:4px;">
         <button class="btn sm danger" type="submit" style="padding:2px 6px; min-height:24px;">×</button>
       </form>
     </div>
@@ -68,15 +75,18 @@
   {% else %}
   <div class="empty">No photos yet.</div>
   {% endif %}
-  <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data" style="margin-top:10px;">
-    <label>Add photo</label>
-    <input type="file" name="photo" accept="image/*" required>
-    <label>Date taken</label>
-    <input type="date" name="taken_at" value="{{ today }}">
-    <label>Note (optional)</label>
-    <input name="note">
-    <button class="btn sm" type="submit">Upload photo</button>
-  </form>
+  <details style="margin-top:10px;">
+    <summary class="btn sm ghost" style="display:inline-flex; cursor:pointer;">Add photo</summary>
+    <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data" style="margin-top:10px;">
+      <label>Add photo</label>
+      <input type="file" name="photo" accept="image/*" required>
+      <label>Date taken</label>
+      <input type="date" name="taken_at" value="{{ today }}">
+      <label>Note (optional)</label>
+      <input name="note">
+      <button class="btn sm" type="submit">Upload photo</button>
+    </form>
+  </details>
 </div>
 
 <div class="card">

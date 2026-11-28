@@ -232,7 +232,7 @@ async def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
-@app.post("/photos/{photo_id}/delete")
+@app.post("/photo/{photo_id}/delete")
 def delete_photo_submit(request: Request, photo_id: int):
     # find hog via photo
     # models has no get_photo; query
@@ -243,6 +243,19 @@ def delete_photo_submit(request: Request, photo_id: int):
         raise HTTPException(404)
     hog_id = row["hedgehog_id"]
     models.delete_photo(photo_id)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/photo/{photo_id}/profile")
+def set_profile_photo(request: Request, photo_id: int):
+    from app import db as _db
+    with _db.db() as conn:
+        row = conn.execute("SELECT hedgehog_id, path FROM photos WHERE id=?", (photo_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    hog_id = row["hedgehog_id"]
+    path = row["path"]
+    models.update_hedgehog(hog_id, {}, photo_path=path)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
