@@ -1,5 +1,6 @@
 import os
 import datetime
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException, Query
@@ -9,19 +10,21 @@ from fastapi.templating import Jinja2Templates
 
 from .settings import settings
 from . import db, models
-from .photos import save_photo, photo_url
+from .photos import save_photo
+from . import backup
 from .backup import start_backup_scheduler
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-app = FastAPI(title="hogwatch", version="0.1.0")
 
 os.makedirs(settings.data_dir, exist_ok=True)
 os.makedirs(settings.photos_dir, exist_ok=True)
 os.makedirs(settings.backups_dir, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
+
+app = FastAPI(title="hogwatch", version="0.1.6")
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -29,6 +32,15 @@ if os.path.isdir(settings.photos_dir):
     app.mount("/photos", StaticFiles(directory=settings.photos_dir), name="photos")
 
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
+
+
+def _date_ordinal(value):
+    try:
+        return datetime.date.fromisoformat(str(value)).toordinal()
+    except Exception:
+        return 0
+
+templates.env.filters["ordinal"] = _date_ordinal
 
 
 def ingress_path(request: Request) -> str:
@@ -44,7 +56,12 @@ def u(request: Request, path: str) -> str:
 
 @app.middleware("http")
 async def ingress_middleware(request: Request, call_next):
-    ingress_path = (request.headers.get("X-Ingress-Path") or "").rstrip("/")
+    raw = (request.headers.get("X-Ingress-Path") or "").strip()
+    # only accept a local absolute path; reject anything that looks like a URL or traversal
+    if raw and raw.startswith("/") and "://" not in raw and ".." not in raw.split("/"):
+        ingress_path = raw.rstrip("/")
+    else:
+        ingress_path = ""
     request.state.ingress_path = ingress_path
     return await call_next(request)
 
@@ -52,6 +69,12 @@ async def ingress_middleware(request: Request, call_next):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     user = request.headers.get(settings.auth_user_header)
+    if not user:
+        for h in ("X-Remote-User-Name", "X-Remote-User-ID", "X-Forwarded-User"):
+            v = request.headers.get(h)
+            if v:
+                user = v
+                break
     request.state.user = user
     if settings.auth_required and not user and not request.url.path.startswith("/healthz"):
         return HTMLResponse("Unauthorized", status_code=401)
@@ -61,20 +84,69 @@ async def auth_middleware(request: Request, call_next):
 @app.on_event("startup")
 def startup():
     db.init_db()
+    options_path = os.path.join(settings.data_dir, "options.json")
+    if os.path.exists(options_path):
+        try:
+            import json
+            opts = json.load(open(options_path))
+            if "auth_required" in opts:
+                settings.auth_required = bool(opts["auth_required"])
+            if "auth_user_header" in opts:
+                settings.auth_user_header = str(opts["auth_user_header"])
+            if "target_release_weight_g" in opts:
+                settings.target_release_weight_g = float(opts["target_release_weight_g"])
+            if "overwinter_weight_threshold_g" in opts:
+                settings.overwinter_weight_threshold_g = float(opts["overwinter_weight_threshold_g"])
+            if "weigh_overdue_days" in opts:
+                settings.weigh_overdue_days = int(opts["weigh_overdue_days"])
+            if "backup_keep" in opts:
+                settings.backup_keep = int(opts["backup_keep"])
+            if "backup_time" in opts:
+                settings.backup_time = str(opts["backup_time"])
+            if "seed" in opts:
+                settings.seed = bool(opts["seed"])
+            db.update_settings_row({
+                "target_release_weight_g": settings.target_release_weight_g,
+                "overwinter_weight_threshold_g": settings.overwinter_weight_threshold_g,
+                "weigh_overdue_days": settings.weigh_overdue_days,
+                "photo_max_px": settings.photo_max_px,
+                "backup_keep": settings.backup_keep,
+            })
+        except Exception:
+            pass
+    db.sync_settings_from_db()
     if settings.seed:
         from . import seed
         seed.run()
     start_backup_scheduler()
 
 
+
+@app.on_event("shutdown")
+def shutdown_event():
+    try:
+        from .backup import _scheduler as _sched
+        if _sched is not None:
+            _sched.shutdown(wait=False)
+    except Exception:
+        pass
+
+
+
 def ctx(request: Request, **kwargs):
-    return {"request": request, "user": getattr(request.state, "user", None), "root_path": ingress_path(request), **kwargs}
+    return {"request": request, "user": getattr(request.state, "user", None), "root_path": ingress_path(request), "today": db.today(), **kwargs}
 
 
 # ---------- health ----------
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    ok = True
+    try:
+        with db.db() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:
+        ok = False
+    return {"ok": ok, "backup": backup.last_backup_status()}
 
 
 # ---------- home ----------
@@ -127,12 +199,18 @@ async def create_hog(
         "status": "in_care",
     }
     photo_path = None
-    hog_id = models.create_hedgehog(data, photo_path=None, by_user=getattr(request.state, "user", None))
-    # tag now available
-    hog = models.get_hedgehog(hog_id)
+    # generate tag first so photo filename is unique and validated before insert
+    with db.db() as conn:
+        tag = models.next_tag(conn)
+    data["tag"] = tag
     if photo is not None and photo.filename:
-        photo_path = save_photo(photo.file, hog["tag"])
-        models.update_hedgehog(hog_id, {}, photo_path=photo_path)
+        try:
+            photo_path = save_photo(photo.file, f"{tag}-{db.today()}-{__import__('uuid').uuid4().hex[:6]}")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    hog_id = models.create_hedgehog(data, photo_path=photo_path, by_user=getattr(request.state, "user", None))
+    if photo_path:
+        models.add_photo(hog_id, photo_path, taken_at=data["intake_date"], note="Intake photo", by_user=getattr(request.state, "user", None))
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
@@ -213,7 +291,11 @@ async def update_hog(
     }
     photo_path = None
     if photo is not None and photo.filename:
-        photo_path = save_photo(photo.file, hog["tag"])
+        try:
+            photo_path = save_photo(photo.file, f"{hog['tag']}-{db.today()}-{__import__('uuid').uuid4().hex[:6]}")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        models.add_photo(hog_id, photo_path, taken_at=db.today(), note="Updated photo", by_user=getattr(request.state, "user", None))
     models.update_hedgehog(hog_id, data, photo_path=photo_path)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
@@ -266,7 +348,9 @@ def update_status(request: Request, hog_id: int, status: str = Form(...), outcom
 
 @app.post("/hogs/{hog_id}/archive")
 def archive_hog(request: Request, hog_id: int):
-    models.change_status(hog_id, "archived", outcome_date=db.today())
+    hog = models.get_hedgehog(hog_id)
+    outcome = hog.get("outcome_date") if hog else None
+    models.change_status(hog_id, "archived", outcome_date=outcome or db.today())
     return RedirectResponse(url=u(request, "/"), status_code=303)
 
 
@@ -347,6 +431,9 @@ def partial_delete_weight(request: Request, weight_id: int):
 
 @app.post("/partials/note", response_class=HTMLResponse)
 def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...), text: str = Form(...), noted_at: str = Form("")):
+    if "HX-Request" not in request.headers:
+        models.add_note(hog_id, type, text, noted_at or None, by_user=getattr(request.state, "user", None))
+        return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
     models.add_note(hog_id, type, text, noted_at or None, by_user=getattr(request.state, "user", None))
     notes = models.list_notes(hog_id)
     return templates.TemplateResponse(request, "partials/notes_list.html", ctx(request, notes=notes))
@@ -370,7 +457,10 @@ def hutches_manage(request: Request):
 
 @app.post("/hutches")
 def create_hutch(request: Request, label: str = Form(...), notes: str = Form("")):
-    models.create_hutch(label, notes or None)
+    try:
+        models.create_hutch(label, notes or None)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Hutch label already exists or invalid")
     return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
 
 
@@ -381,19 +471,44 @@ def delete_hutch(request: Request, hutch_id: int):
 
 
 @app.post("/hutches/move")
-def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] = Form(None)): 
-    hutch_id = int(hutch_id) if hutch_id else None
+def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] = Form(None)):
+    try:
+        hutch_id = int(hutch_id) if hutch_id else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid hutch")
     models.move_hog(hog_id, hutch_id)
     return RedirectResponse(url=u(request, "/hutches"), status_code=303)
 
 
 # ---------- archive ----------
 @app.get("/archive", response_class=HTMLResponse)
-def archive(request: Request, q: str = "", year: Optional[int] = None):
-    hogs = models.archive_hogs(search=q or None, year=year)
-    stats = models.season_stats(year) if year else models.season_stats()
-    years = list(range(datetime.date.today().year - 5, datetime.date.today().year + 1))
-    return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year, stats=stats, years=years))
+def archive(request: Request, q: str = "", year: Optional[str] = None):
+    current_year = datetime.date.today().year
+    if year is None:
+        year_int = current_year
+        show_all = False
+    elif year == "":
+        year_int = None
+        show_all = True
+    else:
+        try:
+            year_int = int(year)
+            show_all = False
+        except ValueError:
+            year_int = current_year
+            show_all = False
+    hogs = models.archive_hogs(search=q or None, year=year_int)
+    stats = models.season_stats(year_int if year_int else current_year)
+    with db.db() as conn:
+        row = conn.execute("SELECT MIN(intake_date) AS d FROM hedgehogs").fetchone()
+    min_year = current_year
+    if row and row["d"]:
+        try:
+            min_year = int(str(row["d"])[:4])
+        except Exception:
+            min_year = current_year
+    years = list(range(min_year, current_year + 2))
+    return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years, current_year=current_year))
 
 
 # ---------- export ----------

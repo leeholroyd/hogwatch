@@ -1,5 +1,5 @@
 {% if notes %}
-<ul>
+<ul class="notes-list">
   {% for n in notes %}
   <li><strong>{{ n.type }}</strong> — {{ n.noted_at }} {% if n.by_user %}by {{ n.by_user }}{% endif %}<br>{{ n.text }}</li>
   {% endfor %}

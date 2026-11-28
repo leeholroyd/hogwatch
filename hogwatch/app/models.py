@@ -56,15 +56,32 @@ def delete_hutch(hutch_id: int) -> None:
 
 
 def hutch_occupants(hutch_id: int) -> list[dict]:
+    hogs = []
     with db() as conn:
         rows = conn.execute(
             "SELECT * FROM hedgehogs WHERE hutch_id=? AND status='in_care' ORDER BY tag",
             (hutch_id,),
         ).fetchall()
-        return [_row_to_dict(r) for r in rows]
+        for r in rows:
+            hog = _row_to_dict(r)
+            w = latest_weight(hog["id"])
+            hog["latest_weight"] = w["grams"] if w else None
+            hogs.append(hog)
+    return hogs
 
 
 def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> int:
+    if data.get("sex", "unknown") not in VALID_SEX:
+        raise ValueError("invalid sex")
+    if data.get("age_class", "adult") not in VALID_AGE:
+        raise ValueError("invalid age class")
+    if data.get("status", "in_care") not in VALID_STATUS:
+        raise ValueError("invalid status")
+    try:
+        if float(data["intake_weight_g"]) <= 0:
+            raise ValueError("intake weight must be positive")
+    except (KeyError, ValueError, TypeError):
+        raise ValueError("invalid intake weight")
     now = now_iso()
     with db() as conn:
         tag = data.get("tag") or next_tag(conn)
@@ -199,6 +216,24 @@ def settings_weigh_overdue() -> int:
 
 
 def update_hedgehog(hog_id: int, data: dict, photo_path: str = None) -> None:
+    if "sex" in data and data["sex"] not in VALID_SEX:
+        raise ValueError("invalid sex")
+    if "age_class" in data and data["age_class"] not in VALID_AGE:
+        raise ValueError("invalid age class")
+    if "status" in data and data["status"] not in VALID_STATUS:
+        raise ValueError("invalid status")
+    if "intake_weight_g" in data:
+        try:
+            if float(data["intake_weight_g"]) <= 0:
+                raise ValueError("intake weight must be positive")
+        except (ValueError, TypeError):
+            raise ValueError("invalid intake weight")
+    if "status" in data:
+        if data["status"] == "in_care":
+            data["outcome_date"] = None
+            data["release_site"] = None
+        elif data.get("outcome_date") in (None, ""):
+            data["outcome_date"] = today()
     now = now_iso()
     with db() as conn:
         fields = []
@@ -219,6 +254,32 @@ def update_hedgehog(hog_id: int, data: dict, photo_path: str = None) -> None:
         params.append(hog_id)
         conn.execute(f"UPDATE hedgehogs SET {', '.join(fields)} WHERE id=?", params)
 
+        # keep the intake weight entry in sync
+        if "intake_weight_g" in data or "intake_date" in data:
+            row = conn.execute(
+                "SELECT id FROM weight_entries WHERE hedgehog_id=? AND note='intake weight' ORDER BY id LIMIT 1",
+                (hog_id,),
+            ).fetchone()
+            if row:
+                w_fields = []
+                w_params = []
+                if "intake_weight_g" in data:
+                    w_fields.append("grams=?")
+                    w_params.append(float(data["intake_weight_g"]))
+                if "intake_date" in data:
+                    w_fields.append("weighed_at=?")
+                    w_params.append(data["intake_date"])
+                if w_fields:
+                    w_params.append(row["id"])
+                    conn.execute(f"UPDATE weight_entries SET {', '.join(w_fields)} WHERE id=?", w_params)
+            else:
+                # create an intake entry if missing
+                conn.execute(
+                    """INSERT INTO weight_entries (hedgehog_id, weighed_at, grams, note, by_user, created_at)
+                       VALUES (?,?,?,?,?,?)""",
+                    (hog_id, data.get("intake_date", now[:10]), float(data.get("intake_weight_g", 0)), "intake weight", None, now),
+                )
+
 
 def change_status(hog_id: int, status: str, outcome_date: str = None, release_site: str = None) -> None:
     data = {"status": status}
@@ -235,8 +296,20 @@ def change_status(hog_id: int, status: str, outcome_date: str = None, release_si
 
 
 def add_weight(hog_id: int, grams: float, weighed_at: str = None, note: str = None, by_user: str = None) -> int:
+    try:
+        if float(grams) <= 0:
+            raise ValueError("weight must be positive")
+    except (ValueError, TypeError):
+        raise ValueError("invalid weight")
     if weighed_at is None:
         weighed_at = today()
+    else:
+        try:
+            datetime.date.fromisoformat(weighed_at)
+        except ValueError:
+            raise ValueError("invalid date")
+        if weighed_at > today():
+            raise ValueError("weigh date cannot be in the future")
     with db() as conn:
         cur = conn.execute(
             """INSERT INTO weight_entries (hedgehog_id, weighed_at, grams, note, by_user, created_at)
@@ -285,8 +358,10 @@ def delete_weight(weight_id: int) -> None:
 
 
 def add_note(hog_id: int, ntype: str, text: str, noted_at: str = None, by_user: str = None) -> int:
+    if ntype not in VALID_NOTE_TYPES:
+        raise ValueError("invalid note type")
     if noted_at is None:
-        noted_at = datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+        noted_at = now_iso()
     with db() as conn:
         cur = conn.execute(
             """INSERT INTO care_notes (hedgehog_id, noted_at, type, text, by_user, created_at)
@@ -330,8 +405,23 @@ def list_photos(hog_id: int) -> list[dict]:
 
 
 def delete_photo(photo_id: int) -> None:
+    from .photos import delete_photo_file
     with db() as conn:
+        row = conn.execute("SELECT hedgehog_id, path FROM photos WHERE id=?", (photo_id,)).fetchone()
+        if not row:
+            return
+        hog_id = row["hedgehog_id"]
+        path = row["path"]
         conn.execute("DELETE FROM photos WHERE id=?", (photo_id,))
+        hog = conn.execute("SELECT photo_path FROM hedgehogs WHERE id=?", (hog_id,)).fetchone()
+        if hog and hog["photo_path"] == path:
+            new_row = conn.execute(
+                "SELECT path FROM photos WHERE hedgehog_id=? ORDER BY taken_at DESC, id DESC LIMIT 1",
+                (hog_id,),
+            ).fetchone()
+            new_path = new_row["path"] if new_row else None
+            conn.execute("UPDATE hedgehogs SET photo_path=?, updated_at=? WHERE id=?", (new_path, now_iso(), hog_id))
+    delete_photo_file(path)
 
 
 def move_hog(hog_id: int, hutch_id) -> None:
@@ -369,20 +459,20 @@ def season_stats(year: int = None) -> dict:
             "SELECT COUNT(*) c FROM hedgehogs WHERE strftime('%Y', intake_date)=?", (str(year),)
         ).fetchone()["c"]
         released = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', outcome_date)=?",
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', intake_date)=?",
             (str(year),),
         ).fetchone()["c"]
         died = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status='died' AND strftime('%Y', outcome_date)=?",
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status='died' AND strftime('%Y', intake_date)=?",
             (str(year),),
         ).fetchone()["c"]
         transferred = conn.execute(
-            "SELECT COUNT(*) c FROM hedgehogs WHERE status='transferred' AND strftime('%Y', outcome_date)=?",
+            "SELECT COUNT(*) c FROM hedgehogs WHERE status='transferred' AND strftime('%Y', intake_date)=?",
             (str(year),),
         ).fetchone()["c"]
         # avg stay for released
         rows = conn.execute(
-            "SELECT intake_date, outcome_date FROM hedgehogs WHERE status='released' AND strftime('%Y', outcome_date)=?",
+            "SELECT intake_date, outcome_date FROM hedgehogs WHERE status IN ('released','archived') AND strftime('%Y', intake_date)=? AND outcome_date IS NOT NULL",
             (str(year),),
         ).fetchall()
         stays = []
@@ -406,9 +496,21 @@ def season_stats(year: int = None) -> dict:
         }
 
 
+def _safe_csv(value):
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
+
+
 def export_csv() -> str:
     buf = io.StringIO()
-    writer = csv.writer(buf)
+    buf.write("\ufeff")
+    class _SafeWriter:
+        def __init__(self, b):
+            self._w = csv.writer(b)
+        def writerow(self, row):
+            return self._w.writerow([_safe_csv(x) for x in row])
+    writer = _SafeWriter(buf)
     writer.writerow(["tag", "name", "intake_date", "found_location", "finder_name", "finder_contact",
                      "reason", "sex", "age_class", "intake_weight_g", "hutch", "status",
                      "outcome_date", "release_site", "latest_weight_g", "days_in_care"])

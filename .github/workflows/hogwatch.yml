@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         working-directory: hogwatch
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Run unit tests
         working-directory: hogwatch
         env:
@@ -64,6 +64,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ./hogwatch
+          platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

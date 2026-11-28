@@ -86,18 +86,23 @@ CREATE INDEX IF NOT EXISTS idx_photos_hog ON photos(hedgehog_id, taken_at);
 
 
 def now_iso() -> str:
-    return datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def today() -> str:
-    return datetime.date.today().isoformat()
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
 def get_conn() -> sqlite3.Connection:
     os.makedirs(settings.data_dir, exist_ok=True)
-    conn = sqlite3.connect(settings.db_path)
+    conn = sqlite3.connect(settings.db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except Exception:
+        pass
     return conn
 
 
@@ -142,6 +147,20 @@ def get_settings_row(conn=None):
         with db() as c:
             return c.execute("SELECT * FROM settings WHERE id=1").fetchone()
     return conn.execute("SELECT * FROM settings WHERE id=1").fetchone()
+
+
+def sync_settings_from_db() -> None:
+    try:
+        with db() as conn:
+            row = get_settings_row(conn)
+        if row:
+            settings.target_release_weight_g = float(row["target_release_weight_g"])
+            settings.overwinter_weight_threshold_g = float(row["overwinter_weight_threshold_g"])
+            settings.weigh_overdue_days = int(row["weigh_overdue_days"])
+            settings.photo_max_px = int(row["photo_max_px"])
+            settings.backup_keep = int(row["backup_keep"])
+    except Exception:
+        pass
 
 
 def update_settings_row(data: dict) -> None:

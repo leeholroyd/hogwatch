@@ -1,14 +1,12 @@
 name: hogwatch
-version: 0.1.6
+version: 0.1.7
 slug: hogwatch
 description: Hedgehog rescue patient log (intake to release)
+image: ghcr.io/leeholroyd/hogwatch
 url: https://github.com/leeholroyd/hogwatch
 arch:
   - aarch64
   - amd64
-  - armhf
-  - armv7
-  - i386
 startup: application
 boot: auto
 ingress: true
@@ -18,11 +16,25 @@ panel_title: hogwatch
 panel_admin: false
 homeassistant_api: false
 hassio_api: false
-map:
-  - data:rw
 ports:
   8000/tcp: null
 ports_description:
   8000/tcp: Web interface (optional, ingress preferred)
-options: {}
-schema: {}
+options:
+  auth_required: false
+  auth_user_header: "X-Forwarded-User"
+  target_release_weight_g: 1000
+  overwinter_weight_threshold_g: 1200
+  weigh_overdue_days: 2
+  backup_keep: 14
+  backup_time: "02:00"
+  seed: false
+schema:
+  auth_required: bool
+  auth_user_header: str
+  target_release_weight_g: float
+  overwinter_weight_threshold_g: float
+  weigh_overdue_days: int
+  backup_keep: int
+  backup_time: str
+  seed: bool

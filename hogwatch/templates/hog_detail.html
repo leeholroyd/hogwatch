@@ -108,7 +108,7 @@
 
 <div class="card">
   <h3>Care notes</h3>
-  <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML">
+    <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML" hx-on::after-request="this.reset()">
     <input type="hidden" name="hog_id" value="{{ hog.id }}">
     <label>Type</label>
     <select name="type">
@@ -118,8 +118,8 @@
     </select>
     <label>Note</label>
     <textarea name="text" required></textarea>
-    <label>When (optional ISO)</label>
-    <input name="noted_at">
+    <label>When (optional)</label>
+    <input type="datetime-local" name="noted_at">
     <button class="btn" type="submit">Add note</button>
   </form>
   <div id="notes-list">{% include "partials/notes_list.html" %}</div>

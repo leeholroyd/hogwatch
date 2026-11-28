@@ -1,31 +1,54 @@
 import os
-import shutil
+import sqlite3
 import datetime
 import glob
+import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from .settings import settings
 
+logger = logging.getLogger("hogwatch.backup")
 _scheduler = None
+_last_backup = {"status": "never", "path": None, "error": None, "at": None}
+
+
+def _validate_time(value: str):
+    hour, minute = value.split(":")
+    h, m = int(hour), int(minute)
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError("invalid backup time")
+    return h, m
 
 
 def _backup_once():
+    global _last_backup
     try:
         os.makedirs(settings.backups_dir, exist_ok=True)
-        src = settings.db_path
-        if not os.path.exists(src):
-            return
+        if not os.path.exists(settings.db_path):
+            raise FileNotFoundError("database not found")
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         dst = os.path.join(settings.backups_dir, f"hogwatch-{stamp}.db")
-        shutil.copy2(src, dst)
+        src_conn = sqlite3.connect(settings.db_path, timeout=30)
+        dst_conn = sqlite3.connect(dst)
+        with dst_conn:
+            src_conn.backup(dst_conn)
+        dst_conn.close()
+        src_conn.close()
+        # verify
+        vconn = sqlite3.connect(dst)
+        vconn.execute("PRAGMA integrity_check").fetchone()
+        vconn.close()
         # prune
         files = sorted(glob.glob(os.path.join(settings.backups_dir, "hogwatch-*.db")))
-        keep = settings.backup_keep
+        keep = max(1, settings.backup_keep)
         while len(files) > keep:
             os.remove(files.pop(0))
-    except Exception:
-        pass
+        _last_backup = {"status": "ok", "path": dst, "error": None, "at": datetime.datetime.now().isoformat()}
+        logger.info("backup created: %s", dst)
+    except Exception as exc:
+        _last_backup = {"status": "error", "path": None, "error": str(exc), "at": datetime.datetime.now().isoformat()}
+        logger.error("backup failed: %s", exc)
 
 
 def start_backup_scheduler():
@@ -35,14 +58,22 @@ def start_backup_scheduler():
     if _scheduler is not None:
         return
     try:
+        h, m = _validate_time(settings.backup_time)
+    except Exception as exc:
+        logger.error("invalid BACKUP_TIME %r: %s", settings.backup_time, exc)
+        return
+    try:
         scheduler = BackgroundScheduler()
-        hour, minute = settings.backup_time.split(":")
-        scheduler.add_job(_backup_once, "cron", hour=int(hour), minute=int(minute))
+        scheduler.add_job(_backup_once, "cron", hour=h, minute=m)
         scheduler.start()
         _scheduler = scheduler
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.error("scheduler start failed: %s", exc)
 
 
 def run_backup_now():
     _backup_once()
+
+
+def last_backup_status():
+    return dict(_last_backup)

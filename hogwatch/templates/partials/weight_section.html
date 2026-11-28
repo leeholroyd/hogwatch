@@ -6,9 +6,12 @@
 {% set tmin = minv if minv < target else target %}
 {% set tmax = maxv if maxv > target else target %}
 {% if tmin == tmax %}{% set tmin = tmin-1 %}{% set tmax = tmax+1 %}{% endif %}
+{% set ords = [] %}{% for w in weights %}{% set _ = ords.append(w.weighed_at|ordinal) %}{% endfor %}
+{% set minord = ords|min %}{% set maxord = ords|max %}
+{% if minord == maxord %}{% set minord = minord - 1 %}{% set maxord = maxord + 1 %}{% endif %}
 {% set points = [] %}
 {% for w in weights %}
-  {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
+  {% set x = 10 + (w.weighed_at|ordinal - minord)/(maxord - minord)*280 %}
   {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
   {% set _ = points.append('%.1f,%.1f'|format(x,y)) %}
 {% endfor %}
@@ -16,9 +19,11 @@
   <svg class="chart" viewBox="0 0 300 175" xmlns="http://www.w3.org/2000/svg">
     <line x1="10" y1="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" stroke="#2e7d32" stroke-dasharray="4" />
     <text x="292" y="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#2e7d32">target</text>
+    <line x1="10" y1="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" stroke="#b26a00" stroke-dasharray="2" opacity=".6" />
+    <text x="292" y="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#b26a00">overwinter</text>
     <polyline fill="none" stroke="#1976d2" stroke-width="2" points="{{ points|join(' ') }}" />
     {% for w in weights %}
-      {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
+      {% set x = 10 + (w.weighed_at|ordinal - minord)/(maxord - minord)*280 %}
       {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
       <circle cx="{{ x }}" cy="{{ y }}" r="4" fill="#1976d2" stroke="#fff" stroke-width="1.5">
         <title>{{ w.weighed_at }}: {{ w.grams }}g{% if w.note %} — {{ w.note }}{% endif %}</title>

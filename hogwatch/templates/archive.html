@@ -5,8 +5,9 @@
 <form method="get" action="{{ root_path }}/archive">
   <input name="q" value="{{ q }}" placeholder="Search name/tag">
   <select name="year">
+    <option value="" {% if show_all %}selected{% endif %}>All years</option>
     {% for y in years %}
-    <option value="{{ y }}" {% if year==y %}selected{% endif %}>{{ y }}</option>
+    <option value="{{ y }}" {% if (not show_all) and year==y %}selected{% endif %}>{{ y }}</option>
     {% endfor %}
   </select>
   <button class="btn" type="submit">Filter</button>

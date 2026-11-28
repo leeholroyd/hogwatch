@@ -162,6 +162,7 @@ tbody tr:hover { background: #faf8f3; }
 .empty { text-align: center; color: var(--muted); padding: 24px 8px; }
 
 footer { text-align: center; color: var(--muted); padding: 24px; font-size: .8rem; }
+.notes-list li { white-space: pre-wrap; }
 
 @media (max-width: 600px) {
   main { padding: 12px; }
