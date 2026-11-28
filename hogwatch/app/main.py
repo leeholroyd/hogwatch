@@ -46,8 +46,6 @@ def u(request: Request, path: str) -> str:
 async def ingress_middleware(request: Request, call_next):
     ingress_path = (request.headers.get("X-Ingress-Path") or "").rstrip("/")
     request.state.ingress_path = ingress_path
-    if ingress_path:
-        request.scope["root_path"] = ingress_path
     return await call_next(request)
 
 
