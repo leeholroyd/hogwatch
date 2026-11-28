@@ -217,3 +217,69 @@ def test_ha_options_validated_and_applied(tmp_path, monkeypatch):
 def test_not_ha_when_no_options_file(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
     assert _load_ha_options() is False
+
+
+# ---------- CSRF: legitimate requests behind HA ingress / a Host-rewriting proxy must work ----------
+# What the add-on really sees: Supervisor forwards the browser's Origin and Sec-Fetch-Site unchanged,
+# but a proxy in front of Home Assistant may have rewritten Host.
+HA_BROWSER = {
+    "X-Ingress-Path": "/api/hassio_ingress/abc",
+    "Origin": "https://ha.example.com",
+    "Host": "192.168.1.10:8123",
+    "Sec-Fetch-Site": "same-origin",
+}
+
+
+def test_save_and_release_work_behind_ingress_with_rewritten_host():
+    r = client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300},
+                    headers=HA_BROWSER, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    hog_id = int(r.headers["location"].rsplit("/", 1)[-1])
+    r = client.post(f"/hogs/{hog_id}/status", data={"status": "released"}, headers=HA_BROWSER, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    assert models.get_hedgehog(hog_id)["status"] == "released"
+    r = client.post(f"/hogs/{hog_id}/archive", headers=HA_BROWSER, follow_redirects=False)
+    assert r.status_code == 303, r.text
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+def test_csrf_blocks_cross_and_same_site_by_fetch_metadata(site):
+    r = client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300},
+                    headers={**HA_BROWSER, "Origin": "https://evil.example", "Sec-Fetch-Site": site})
+    assert r.status_code == 403
+
+
+def test_csrf_fallback_for_browsers_without_fetch_metadata(monkeypatch):
+    base = {"Host": "hogs.example.com"}
+    ok = lambda h: client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300},
+                               headers=h, follow_redirects=False).status_code
+    assert ok({**base, "Origin": "https://hogs.example.com"}) == 303          # same origin
+    assert ok(base) == 303                                                     # no Origin header at all
+    assert ok({**base, "Origin": "https://evil.example"}) == 403               # mismatch
+    assert ok({**base, "Origin": "https://evil.example", "HX-Request": "true"}) == 303  # htmx cannot be sent cross-site
+    monkeypatch.setenv("CSRF_TRUSTED_ORIGINS", "https://ha.example.com, https://other.example")
+    assert ok({**base, "Origin": "https://ha.example.com"}) == 303             # explicit allow-list escape hatch
+    assert ok({**base, "Origin": "https://evil.example"}) == 403
+
+
+def test_csrf_rejection_is_logged_with_diagnostics(caplog):
+    with caplog.at_level("WARNING", logger="hogwatch"):
+        client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300},
+                    headers={"Origin": "https://evil.example", "Host": "hogs.example.com"})
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "CSRF rejected" in msg and "evil.example" in msg and "hogs.example.com" in msg
+
+
+def test_ha_option_csrf_trusted_origins_reaches_the_check(tmp_path, monkeypatch):
+    monkeypatch.delenv("CSRF_TRUSTED_ORIGINS", raising=False)
+    real_dir = settings.data_dir
+    (tmp_path / "options.json").write_text(json.dumps({"csrf_trusted_origins": "https://ha.example.com"}))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    assert _load_ha_options() is True
+    monkeypatch.setattr(settings, "data_dir", real_dir)  # the request below needs the real database
+    try:
+        r = client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300},
+                        headers={"Origin": "https://ha.example.com", "Host": "10.0.0.5:8123"}, follow_redirects=False)
+        assert r.status_code == 303
+    finally:
+        os.environ.pop("CSRF_TRUSTED_ORIGINS", None)

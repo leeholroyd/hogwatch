@@ -60,12 +60,20 @@ Data is stored in the `hogwatch_data` volume at `/data`.
 | `BACKUP_KEEP` | `14` | Number of daily backups to keep |
 | `BACKUP_TIME` | `02:00` | Daily backup time (HH:MM) |
 | `BACKUP_ENABLED` | `true` | Enable scheduled backups |
+| `CSRF_TRUSTED_ORIGINS` | (empty) | Extra allowed browser origins for the fallback CSRF check, e.g. `https://ha.example.com` |
 | `SEED` | `false` | Seed ~10 fake hogs on startup if DB empty |
 
 ## Auth
 
 hogwatch trusts a forwarded user header (default `X-Forwarded-User`) set by
 your upstream proxy / Pocket ID. Set `AUTH_REQUIRED=true` to enforce it.
+
+## CSRF
+
+State-changing requests must be same-origin. The check uses the browser's `Sec-Fetch-Site` header, which
+works behind Home Assistant ingress and Host-rewriting proxies. Browsers without it fall back to comparing
+`Origin` with `Host`. If a legitimate user is ever rejected, the add-on log shows the origin/host/fetch-site
+that were seen; add the browser-facing origin to `CSRF_TRUSTED_ORIGINS` (comma-separated) to allow it.
 
 ## Backup and restore
 

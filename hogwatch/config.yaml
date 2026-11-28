@@ -1,5 +1,5 @@
 name: hogwatch
-version: 0.1.15
+version: 0.1.16
 slug: hogwatch
 description: Hedgehog rescue patient log (intake to release)
 image: ghcr.io/leeholroyd/hogwatch
@@ -30,6 +30,7 @@ options:
   photo_max_px: 1200
   backup_time: "02:00"
   seed: false
+  csrf_trusted_origins: ""
 schema:
   auth_required: bool
   auth_user_header: str
@@ -40,3 +41,4 @@ schema:
   photo_max_px: int(64,4096)
   backup_time: str
   seed: bool
+  csrf_trusted_origins: str?

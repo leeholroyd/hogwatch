@@ -87,6 +87,9 @@ def _load_ha_options() -> bool:
             logger.error("ignoring invalid add-on option backup_time=%r", opts["backup_time"])
     if "seed" in opts:
         settings.seed = bool(opts["seed"])
+    extra = opts.get("csrf_trusted_origins")
+    if isinstance(extra, str) and extra.strip() and not os.getenv("CSRF_TRUSTED_ORIGINS"):
+        os.environ["CSRF_TRUSTED_ORIGINS"] = extra.strip()
     return True
 
 
@@ -119,7 +122,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.1.15", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.1.16", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -224,16 +227,38 @@ async def cache_photos_middleware(request: Request, call_next):
     return response
 
 
+def _csrf_allowed(request: Request) -> bool:
+    """Same-origin check for state-changing requests.
+
+    1. Sec-Fetch-Site (sent by every current browser, set by the browser itself, not forgeable by a web
+       page, and forwarded unchanged by the Home Assistant ingress proxy). This does not depend on the
+       Host header, which proxies in front of Home Assistant often rewrite.
+    2. Fallback for browsers without it: compare Origin with Host (plus CSRF_TRUSTED_ORIGINS).
+       htmx requests carry a custom header that a cross-site page cannot send without CORS approval.
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    if not origin:
+        return True  # not a cross-site browser form post (older browsers, curl, health probes)
+    if request.headers.get("hx-request"):
+        return True
+    host = request.headers.get("host", "")
+    allowed = {f"http://{host}", f"https://{host}"}
+    allowed |= {o.strip().rstrip("/") for o in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()}
+    return origin.rstrip("/") in allowed
+
+
 @app.middleware("http")
 async def csrf_middleware(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        origin = request.headers.get("origin")
-        hx = request.headers.get("hx-request")
-        if origin:
-            host = request.headers.get("host", "")
-            allowed = {f"http://{host}", f"https://{host}"}
-            if origin not in allowed and not hx:
-                return HTMLResponse("CSRF check failed", status_code=403)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and not _csrf_allowed(request):
+        h = request.headers
+        logger.warning(
+            "CSRF rejected: %s %s origin=%.200r host=%.200r sec-fetch-site=%.50r "
+            "(if this is a legitimate user, set CSRF_TRUSTED_ORIGINS to their browser-facing origin)",
+            request.method, request.url.path, h.get("origin"), h.get("host"), h.get("sec-fetch-site"))
+        return HTMLResponse("CSRF check failed", status_code=403)
     return await call_next(request)
 
 
