@@ -20,6 +20,9 @@ class Location(Base):
     created_at: datetime = Column(DateTime, default=datetime.utcnow)
     updated_at: datetime = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    def __repr__(self):
+        return f"<Location(id={self.id}, name='{self.name}')>"
+
 # Hedgehog Model
 class Hedgehog(Base):
     __tablename__ = "hedgehogs"
@@ -39,6 +42,9 @@ class Hedgehog(Base):
     current_location = relationship("Location", foreign_keys=[current_location_id])
     original_location = relationship("Location", foreign_keys=[original_location_id])
 
+    def __repr__(self):
+        return f"<Hedgehog(id={self.id}, name='{self.name}', status='{self.status}')>"
+
 # Transfer Log Model
 class TransferLog(Base):
     __tablename__ = "transfer_logs"
@@ -57,6 +63,9 @@ class TransferLog(Base):
     from_location = relationship("Location", foreign_keys=[from_location_id])
     to_location = relationship("Location", foreign_keys=[to_location_id])
 
+    def __repr__(self):
+        return f"<TransferLog(id={self.id}, hog_id={self.hog_id})>"
+
 # User Model (enhanced for location access)
 class User(Base):
     __tablename__ = "users"
@@ -71,6 +80,9 @@ class User(Base):
     # Relationships
     location = relationship("Location")
 
+    def __repr__(self):
+        return f"<User(id={self.id}, username='{self.username}')>"
+
 # Weight Entry Model (if not already exists)
 class WeightEntry(Base):
     __tablename__ = "weight_entries"
@@ -84,7 +96,10 @@ class WeightEntry(Base):
     # Relationship
     hog = relationship("Hedgehog")
 
-# Pydantic Models for API responses
+    def __repr__(self):
+        return f"<WeightEntry(id={self.id}, hog_id={self.hog_id})>"
+
+# Pydantic Models for API responses (these were already defined in your original code)
 class LocationBase(BaseModel):
     name: str
     address: Optional[str] = None
