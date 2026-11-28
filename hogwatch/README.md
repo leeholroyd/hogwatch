@@ -1,7 +1,6 @@
 # hogwatch
 
-A mobile-first web app for logging hedgehog rescue patients from intake to
-release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
+A mobile-first web app for logging hedgehog rescue patients from intake to release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
 
 ## Features (v1)
 
@@ -15,6 +14,16 @@ release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
 - CSV export of hedgehogs, weights and care notes
 - Daily SQLite backup to `/data/backups`, keeping 14
 - Auth via forwarded user header (Pocket ID / OIDC upstream, or HA ingress `X-Remote-User-Name`)
+
+## Multi-Location Features
+
+This version has been enhanced to support multiple rescue locations:
+
+- **Multi-location support**: Each location maintains its own in-care and release sections
+- **Hog transfers**: Ability to transfer hogs between locations
+- **Transfer tracking**: Original location can track transferred-out hogs
+- **Location-based access control**: Only the current location can modify hog details
+- **Cross-location dashboard**: View hogs across your network
 
 ## Stack
 
@@ -109,6 +118,16 @@ What makes this fast, and what to preserve when changing things:
 - **Thumbnails** (`thumb_*.jpg`, 240 px) are used for lists, the gallery and the timeline. Any missing
   thumbnail (photos uploaded before they existed) is created at startup.
 - Upload routes are plain `def` so image processing runs in the threadpool, not on the event loop.
+
+## Multi-Location Architecture
+
+This system now supports multiple rescue locations with:
+
+1. **Location Management**: Each location has its own database records and access controls
+2. **Hog Transfer System**: Hogs can be transferred between locations with proper tracking
+3. **Transfer History**: Original locations can view hogs they've transferred out
+4. **Access Control**: Only the current location of a hog can modify its details
+5. **Dashboard Views**: Separate sections for in-care, transfer history, and incoming transfers
 
 ## Tests
 
