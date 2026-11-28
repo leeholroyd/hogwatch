@@ -12,6 +12,17 @@ from app.main import app, _load_ha_options
 from app.settings import settings
 
 client = TestClient(app)
+
+
+def client_from(host):
+    """TestClient whose requests appear to come from `host` (works on every Starlette version)."""
+    async def wrapper(scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            scope = dict(scope, client=(host, 5000))
+        await app(scope, receive, send)
+    return TestClient(wrapper)
+
+
 INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/abc"}
 
 
@@ -176,12 +187,12 @@ def test_static_not_immutable_but_photos_are():
 def test_header_auth_only_trusted_from_configured_proxy(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.delenv("TRUSTED_PROXIES", raising=False)
-    outsider = TestClient(app, client=("172.18.0.1", 5000))
+    outsider = client_from("172.18.0.1")
     assert outsider.get("/", headers={"X-Forwarded-User": "attacker"}).status_code == 401
     monkeypatch.setenv("TRUSTED_PROXIES", "172.30.32.2/32")
-    gateway = TestClient(app, client=("172.30.32.2", 5000))
+    gateway = client_from("172.30.32.2")
     assert gateway.get("/", headers={"X-Remote-User-Name": "mum"}).status_code == 200
-    assert TestClient(app, client=("172.18.0.1", 5000)).get("/", headers={"X-Forwarded-User": "attacker"}).status_code == 401
+    assert client_from("172.18.0.1").get("/", headers={"X-Forwarded-User": "attacker"}).status_code == 401
 
 
 def test_csrf_blocks_cross_origin_post_even_with_ingress_header():

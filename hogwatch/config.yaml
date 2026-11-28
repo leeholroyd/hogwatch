@@ -1,5 +1,5 @@
 name: hogwatch
-version: 0.1.13
+version: 0.1.14
 slug: hogwatch
 description: Hedgehog rescue patient log (intake to release)
 image: ghcr.io/leeholroyd/hogwatch
