@@ -26,5 +26,15 @@
 {% else %}
 <div class="card">No archived hogs.</div>
 {% endfor %}
+{% macro pager_link(n, label) -%}
+<a class="btn sm ghost" href="{{ root_path }}/archive?page={{ n }}&q={{ q|urlencode }}&year={{ '' if show_all else year }}">{{ label }}</a>
+{%- endmacro %}
+{% if pages > 1 %}
+<div style="display:flex;gap:8px;align-items:center;justify-content:center;margin:12px 0;">
+  {% if page > 1 %}{{ pager_link(page-1, '← Prev') }}{% endif %}
+  <span style="color:var(--muted);font-size:.9rem;">Page {{ page }} of {{ pages }} · {{ total }} hogs</span>
+  {% if page < pages %}{{ pager_link(page+1, 'Next →') }}{% endif %}
+</div>
+{% endif %}
 <div style="margin-top:12px;"><a class="btn" href="{{ root_path }}/export.csv">Export CSV</a></div>
 {% endblock %}

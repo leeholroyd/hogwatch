@@ -46,7 +46,7 @@ def save_photo(file_storage, base: str) -> str:
     img.save(dest, "JPEG", quality=85, optimize=True)
     # thumbnail
     thumb = img.copy()
-    thumb.thumbnail((240, 240), reducing_gap=2.0)
+    thumb.thumbnail((THUMB_PX, THUMB_PX), reducing_gap=2.0)
     thumb.save(os.path.join(settings.photos_dir, f"thumb_{filename}"), "JPEG", quality=80, optimize=True)
     return filename
 
@@ -61,3 +61,32 @@ def delete_photo_file(path: str) -> None:
                 os.remove(full)
         except OSError:
             pass
+
+THUMB_PX = 240
+
+
+def ensure_thumbnails() -> int:
+    """Create any missing thumb_ files (photos uploaded before thumbnails existed).
+
+    Cheap and idempotent: only touches full-size images that lack a thumbnail.
+    Returns the number of thumbnails created; unreadable files are skipped.
+    """
+    created = 0
+    try:
+        names = os.listdir(settings.photos_dir)
+    except OSError:
+        return 0
+    existing = set(names)
+    for name in names:
+        if name.startswith("thumb_") or not name.lower().endswith(".jpg") or f"thumb_{name}" in existing:
+            continue
+        try:
+            with Image.open(os.path.join(settings.photos_dir, name)) as im:
+                im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))
+                thumb = ImageOps.exif_transpose(im).convert("RGB")
+                thumb.thumbnail((THUMB_PX, THUMB_PX), reducing_gap=2.0)
+                thumb.save(os.path.join(settings.photos_dir, f"thumb_{name}"), "JPEG", quality=80, optimize=True)
+            created += 1
+        except Exception:
+            continue
+    return created

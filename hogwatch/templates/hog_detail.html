@@ -57,7 +57,7 @@
   <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px;">
     {% for ph in photos %}
     <div style="position:relative;">
-      <img src="{{ root_path }}/photos/{{ ph.path }}" alt="photo" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);">
+      <a href="{{ root_path }}/photos/{{ ph.path }}" target="_blank" rel="noopener"><img src="{{ root_path }}/photos/thumb_{{ ph.path }}" loading="lazy" decoding="async" alt="Photo taken {{ ph.taken_at }}" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);"></a>
       <div style="font-size:.75rem; color:var(--muted); margin-top:4px;">{{ ph.taken_at }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
       {% if ph.path != hog.photo_path %}
       <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/profile" style="position:absolute; bottom:28px; right:4px;">

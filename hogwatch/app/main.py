@@ -9,19 +9,22 @@ from urllib.parse import urlsplit
 from typing import Optional
 
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .settings import settings
 from . import db, models
-from .photos import save_photo, delete_photo_file
+from .photos import save_photo, delete_photo_file, ensure_thumbnails
 from . import backup
 from .backup import start_backup_scheduler
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+RELEASED_PAGE = 30
+ARCHIVE_PAGE = 50
 
 logger = logging.getLogger("hogwatch")
 
@@ -95,6 +98,9 @@ async def lifespan(app):
         os.environ["TRUSTED_PROXIES"] = HA_INGRESS_GATEWAY
     db.init_db()           # fresh DB is seeded from the (option/env) values above
     db.sync_settings_from_db()  # existing DB wins over options/env afterwards
+    made = ensure_thumbnails()  # photos from before thumbnails existed
+    if made:
+        logger.info("created %d missing photo thumbnails", made)
     if settings.seed:
         from . import seed
         seed.run()
@@ -113,7 +119,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.1.14", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.1.15", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -138,6 +144,25 @@ async def value_error_handler(request: Request, exc: ValueError):
     import html as _html
     msg = _html.escape(str(exc))
     return HTMLResponse(f"<div class='card'><h2>Invalid input</h2><p>{msg}</p><a class='btn' href='{u(request, '/') }'>Home</a></div>", status_code=400)
+
+
+class TextGZip:
+    """GZip for HTML/CSS/JS/CSV only. Photos are already compressed, so they bypass it."""
+
+    # Level 6: best ratio in measurements. Starlette's default (9) was ~6x slower on a 3 MB CSV
+    # export and produced a larger file.
+    def __init__(self, app, minimum_size: int = 500, compresslevel: int = 6):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=compresslevel)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not scope["path"].startswith("/photos/"):
+            await self.gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(TextGZip)
 
 
 @app.middleware("http")
@@ -243,11 +268,15 @@ def healthz():
 
 # ---------- home ----------
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, q: str = ""):
+def home(request: Request, q: str = "", all_released: int = 0):
     hogs = models.list_hedgehogs(status="in_care", search=q or None)
-    released = models.list_hedgehogs(status="released", search=q or None)
+    limit = None if all_released else RELEASED_PAGE
+    released = models.list_hedgehogs(status="released", search=q or None, limit=limit)
+    released_total = models.count_hedgehogs(status="released", search=q or None) if limit else len(released)
     overdue = [h for h in hogs if h.get("weigh_overdue")]
-    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, released=released, q=q, overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
+    return templates.TemplateResponse(request, "home.html", ctx(
+        request, hogs=hogs, released=released, released_total=released_total, q=q,
+        overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
 
 
 # ---------- intake ----------
@@ -258,7 +287,7 @@ def new_hog_form(request: Request):
 
 
 @app.post("/hogs")
-async def create_hog(
+def create_hog(
     request: Request,
     name: str = Form(""),
     intake_date: str = Form(""),
@@ -343,7 +372,6 @@ def hog_detail(request: Request, hog_id: int):
     photos = models.list_photos(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
-    hutches = models.list_hutches()
     events = []
     events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({hog['intake_weight_g']}g)"})
     for ph in photos:
@@ -353,13 +381,13 @@ def hog_detail(request: Request, hog_id: int):
     events.sort(key=lambda e: e["date"], reverse=True)
     return templates.TemplateResponse(request,
         "hog_detail.html",
-        ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target, overwinter=overwinter, hutches=hutches),
+        ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target, overwinter=overwinter),
     )
 
 
 @app.get("/hogs/{hog_id}/edit", response_class=HTMLResponse)
 def edit_hog_form(request: Request, hog_id: int):
-    hog = models.get_hedgehog(hog_id)
+    hog = models.get_hedgehog_row(hog_id)
     if not hog:
         raise HTTPException(404)
     hutches = models.list_hutches()
@@ -367,7 +395,7 @@ def edit_hog_form(request: Request, hog_id: int):
 
 
 @app.post("/hogs/{hog_id}")
-async def update_hog(
+def update_hog(
     request: Request,
     hog_id: int,
     name: str = Form(""),
@@ -385,7 +413,7 @@ async def update_hog(
     release_site: str = Form(""),
     photo: Optional[UploadFile] = File(None),
 ):
-    hog = models.get_hedgehog(hog_id)
+    hog = models.get_hedgehog_row(hog_id)
     if not hog:
         raise HTTPException(404)
     hutch_id = int(hutch_id) if hutch_id else None
@@ -435,8 +463,8 @@ async def update_hog(
 
 
 @app.post("/hogs/{hog_id}/photos")
-async def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...), taken_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog(hog_id)
+def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...), taken_at: str = Form(""), note: str = Form("")):
+    hog = models.get_hedgehog_row(hog_id)
     if not hog:
         raise HTTPException(404)
     if not taken_at:
@@ -492,7 +520,7 @@ def update_status(request: Request, hog_id: int, status: str = Form(...), outcom
 
 @app.post("/hogs/{hog_id}/archive")
 def archive_hog(request: Request, hog_id: int):
-    hog = models.get_hedgehog(hog_id)
+    hog = models.get_hedgehog_row(hog_id)
     if not hog or hog.get("status") != "released":
         raise HTTPException(status_code=400, detail="Only released hogs can be archived")
     outcome = hog.get("outcome_date")
@@ -504,10 +532,10 @@ def archive_hog(request: Request, hog_id: int):
 @app.get("/weigh", response_class=HTMLResponse)
 @app.get("/weight", response_class=HTMLResponse)
 def weigh_form(request: Request, hog_id: Optional[int] = None):
-    hogs = models.list_hedgehogs(status="in_care")
+    hogs = models.list_in_care_brief()
     selected = None
     if hog_id:
-        cand = models.get_hedgehog(hog_id)
+        cand = models.get_hedgehog_row(hog_id)
         if cand and cand.get("status") == "in_care":
             selected = cand
     return templates.TemplateResponse(request, "weigh.html", ctx(request, hogs=hogs, selected=selected))
@@ -516,7 +544,7 @@ def weigh_form(request: Request, hog_id: Optional[int] = None):
 @app.post("/weigh")
 @app.post("/weight")
 def weigh_submit(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog(hog_id)
+    hog = models.get_hedgehog_row(hog_id)
     if not hog or hog.get("status") != "in_care":
         raise HTTPException(status_code=400, detail="Hog is not in care")
     if not weighed_at:
@@ -531,7 +559,7 @@ def edit_weight_form(request: Request, weight_id: int):
     w = models.get_weight(weight_id)
     if not w:
         raise HTTPException(404)
-    hog = models.get_hedgehog(w["hedgehog_id"])
+    hog = models.get_hedgehog_row(w["hedgehog_id"])
     return templates.TemplateResponse(request, "weight_edit.html", ctx(request, weight=w, hog=hog))
 
 
@@ -556,17 +584,16 @@ def delete_weight_submit(request: Request, weight_id: int):
 
 @app.post("/partials/weight", response_class=HTMLResponse)
 def partial_weight(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog(hog_id)
+    hog = models.get_hedgehog_row(hog_id)
     if not hog or hog.get("status") != "in_care":
         raise HTTPException(status_code=400, detail="Hog is not in care")
     if not weighed_at:
         weighed_at = db.today()
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
-    hog = models.get_hedgehog(hog_id)
     weights = models.list_weights(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
-    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, hog=hog, weights=weights, target=target, overwinter=overwinter))
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter))
 
 
 @app.post("/partials/weights/{weight_id}/delete", response_class=HTMLResponse)
@@ -576,11 +603,10 @@ def partial_delete_weight(request: Request, weight_id: int):
         raise HTTPException(404)
     hog_id = w["hedgehog_id"]
     models.delete_weight(weight_id)
-    hog = models.get_hedgehog(hog_id)
     weights = models.list_weights(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
-    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, hog=hog, weights=weights, target=target, overwinter=overwinter))
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter))
 
 
 @app.post("/partials/note", response_class=HTMLResponse)
@@ -602,9 +628,13 @@ def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...
 @app.get("/hutches", response_class=HTMLResponse)
 def hutches_view(request: Request):
     hutches = models.list_hutches()
+    in_care = models.list_hedgehogs(status="in_care")  # one query for every hutch
+    by_hutch = {h["id"]: [] for h in hutches}
+    unhoused = []
+    for hog in sorted(in_care, key=lambda x: x["tag"]):
+        by_hutch.get(hog["hutch_id"], unhoused).append(hog)
     for h in hutches:
-        h["occupants"] = models.hutch_occupants(h["id"])
-    unhoused = [hog for hog in models.list_hedgehogs(status="in_care") if not hog.get("hutch_id")]
+        h["occupants"] = by_hutch[h["id"]]
     return templates.TemplateResponse(request, "hutches.html", ctx(request, hutches=hutches, unhoused=unhoused))
 
 
@@ -643,25 +673,27 @@ def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] 
 
 # ---------- archive ----------
 @app.get("/archive", response_class=HTMLResponse)
-def archive(request: Request, q: str = "", year: Optional[str] = None):
+def archive(request: Request, q: str = "", year: Optional[str] = None, page: int = 1):
     current_year = datetime.date.today().year
     if year is None:
-        year_int = current_year
-        show_all = False
+        year_int, show_all = current_year, False
     elif year == "":
-        year_int = None
-        show_all = True
+        year_int, show_all = None, True
     else:
         try:
-            year_int = int(year)
-            show_all = False
+            year_int, show_all = int(year), False
         except ValueError:
-            year_int = current_year
-            show_all = False
-    hogs = models.archive_hogs(search=q or None, year=year_int)
+            year_int, show_all = current_year, False
+    page = max(1, page)
+    total = models.count_archive(search=q or None, year=year_int)
+    pages = max(1, math.ceil(total / ARCHIVE_PAGE))
+    page = min(page, pages)
+    hogs = models.archive_hogs(search=q or None, year=year_int, limit=ARCHIVE_PAGE, offset=(page - 1) * ARCHIVE_PAGE)
     stats = models.season_stats(year_int) if year_int else None
     years = models.archive_years()
-    return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years, current_year=current_year))
+    return templates.TemplateResponse(request, "archive.html", ctx(
+        request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years,
+        current_year=current_year, page=page, pages=pages, total=total))
 
 
 # ---------- export ----------

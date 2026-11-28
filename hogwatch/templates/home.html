@@ -38,7 +38,7 @@
 <div class="card empty">No hogs in care yet. <a href="{{ root_path }}/hogs/new">Add an intake</a>.</div>
 {% endfor %}
 
-<h2>Released</h2>
+<h2>Released{% if released_total %} <small style="color:var(--muted);font-weight:400;">({{ released_total }})</small>{% endif %}</h2>
 {% for hog in released %}
 <div class="card">
   <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
@@ -58,4 +58,8 @@
 {% else %}
 <div class="card empty">No released hogs.</div>
 {% endfor %}
+{% if released_total > released|length %}
+<div class="card empty">Showing {{ released|length }} of {{ released_total }} released.
+  <a href="{{ root_path }}/?all_released=1{% if q %}&q={{ q|urlencode }}{% endif %}">Show all</a></div>
+{% endif %}
 {% endblock %}

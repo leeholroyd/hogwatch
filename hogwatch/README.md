@@ -78,11 +78,38 @@ python3 -c "import sys; sys.path.insert(0,'.'); from app import backup; backup.r
 
 Restore: stop the app, replace `/data/hogwatch.db` with a chosen backup, start.
 
+## Performance
+
+Measured with `python scripts/bench.py --hogs 4000` (80k weight rows, laptop-class CPU):
+
+| Request | Before | After |
+|---|---|---|
+| Home | 288 ms | 24 ms |
+| Hutches | 1,040 ms | 14 ms |
+| Hog detail | 125 ms | 7 ms |
+| Home over the wire | 1.1 MB | 14 KB (gzip, Released list capped) |
+
+What makes this fast, and what to preserve when changing things:
+
+- **Latest/previous weight** comes from correlated subqueries that use `idx_weights_hog`
+  (see `models._HOG_SELECT`). Do not reintroduce a `ROW_NUMBER()` CTE over `weight_entries`: it scans and
+  sorts the whole weight history on every call. `tests/test_performance.py` checks the query plan.
+- Use `models.get_hedgehog_row()` when you only need status/tag; `get_hedgehog()` adds weight data.
+- **Compression** is applied to text responses only (level 6). Photos bypass it.
+- **Lists are bounded**: home shows the 30 most recent released hogs (`?all_released=1` for all), the
+  archive is paginated at 50.
+- **Thumbnails** (`thumb_*.jpg`, 240 px) are used for lists, the gallery and the timeline. Any missing
+  thumbnail (photos uploaded before they existed) is created at startup.
+- Upload routes are plain `def` so image processing runs in the threadpool, not on the event loop.
+
 ## Tests
 
+CI runs on Python 3.12 with the versions pinned in `requirements.txt`. Newer local libraries can hide
+incompatibilities (a Starlette-only `TestClient` argument once broke the release build), so reproduce CI before pushing:
+
 ```sh
-cd hogwatch
-BACKUP_ENABLED=false python3 -m pytest -q
+uv venv --python 3.12 .ci && uv pip install --python .ci/bin/python -r requirements.txt -r requirements-dev.txt
+BACKUP_ENABLED=false .ci/bin/python -m pytest -q
 ```
 
 ## Seed data

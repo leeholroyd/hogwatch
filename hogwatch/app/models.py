@@ -1,6 +1,5 @@
 import csv
 import io
-import sqlite3
 import datetime
 import math
 
@@ -17,6 +16,40 @@ def _row_to_dict(row):
     if row is None:
         return None
     return {k: row[k] for k in row.keys()}
+
+
+# Latest / previous weight per hog via correlated subqueries. These use idx_weights_hog
+# (hedgehog_id, weighed_at) directly, so cost depends on the hogs returned, not on the total
+# size of the weight history (a ROW_NUMBER() CTE had to scan and sort every weight row).
+_HOG_SELECT = """
+SELECT h.*,
+  (SELECT label FROM hutches WHERE id = h.hutch_id) AS hutch_label,
+  (SELECT grams      FROM weight_entries w WHERE w.hedgehog_id = h.id
+     ORDER BY w.weighed_at DESC, w.id DESC LIMIT 1)            AS latest_weight,
+  (SELECT weighed_at FROM weight_entries w WHERE w.hedgehog_id = h.id
+     ORDER BY w.weighed_at DESC, w.id DESC LIMIT 1)            AS latest_weighed_at,
+  (SELECT grams      FROM weight_entries w WHERE w.hedgehog_id = h.id
+     ORDER BY w.weighed_at DESC, w.id DESC LIMIT 1 OFFSET 1)   AS prev_weight
+FROM hedgehogs h
+"""
+
+
+def _enrich(hog: dict, today_d: datetime.date, overdue_days: int) -> dict:
+    lw, pw = hog.get("latest_weight"), hog.get("prev_weight")
+    hog["weight_change"] = (lw - pw) if (lw is not None and pw is not None) else None
+    hog["days_in_care"] = days_in_care(hog)
+    if hog["status"] != "in_care":
+        hog["weigh_overdue"] = False
+    else:
+        w = hog.get("latest_weighed_at")
+        if not w:
+            hog["weigh_overdue"] = True
+        else:
+            try:
+                hog["weigh_overdue"] = (today_d - datetime.date.fromisoformat(w)).days >= overdue_days
+            except ValueError:
+                hog["weigh_overdue"] = False
+    return hog
 
 
 def next_tag(conn) -> str:
@@ -53,24 +86,6 @@ def delete_hutch(hutch_id: int) -> None:
     with db() as conn:
         conn.execute("UPDATE hedgehogs SET hutch_id=NULL WHERE hutch_id=?", (hutch_id,))
         conn.execute("DELETE FROM hutches WHERE id=?", (hutch_id,))
-
-
-def hutch_occupants(hutch_id: int) -> list[dict]:
-    with db() as conn:
-        q = """
-        WITH ranked AS (
-          SELECT hedgehog_id, grams,
-                 ROW_NUMBER() OVER (PARTITION BY hedgehog_id ORDER BY weighed_at DESC, id DESC) AS rn
-          FROM weight_entries
-        )
-        SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label,
-               r1.grams AS latest_weight
-        FROM hedgehogs h
-        LEFT JOIN ranked r1 ON r1.hedgehog_id = h.id AND r1.rn = 1
-        WHERE h.hutch_id=? AND h.status='in_care' ORDER BY h.tag
-        """
-        rows = conn.execute(q, (hutch_id,)).fetchall()
-        return [_row_to_dict(r) for r in rows]
 
 
 def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> int:
@@ -125,82 +140,58 @@ def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> 
         return hog_id
 
 
+def get_hedgehog_row(hog_id: int):
+    """Plain hedgehogs row (no weight/hutch enrichment). Use when only status/tag/etc. are needed."""
+    with db() as conn:
+        return _row_to_dict(conn.execute("SELECT * FROM hedgehogs WHERE id=?", (hog_id,)).fetchone())
+
+
 def get_hedgehog(hog_id: int):
     with db() as conn:
-        q = """
-        WITH ranked AS (
-          SELECT hedgehog_id, grams, weighed_at,
-                 ROW_NUMBER() OVER (PARTITION BY hedgehog_id ORDER BY weighed_at DESC, id DESC) AS rn
-          FROM weight_entries
-        )
-        SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label,
-               r1.grams AS latest_weight, r1.weighed_at AS latest_weighed_at,
-               r2.grams AS prev_weight
-        FROM hedgehogs h
-        LEFT JOIN ranked r1 ON r1.hedgehog_id = h.id AND r1.rn = 1
-        LEFT JOIN ranked r2 ON r2.hedgehog_id = h.id AND r2.rn = 2
-        WHERE h.id=?
-        """
-        row = conn.execute(q, (hog_id,)).fetchone()
-        hog = _row_to_dict(row)
-        if hog is None:
-            return None
-        hog["weight_change"] = (hog["latest_weight"] - hog["prev_weight"]) if (hog.get("latest_weight") is not None and hog.get("prev_weight") is not None) else None
-        hog["days_in_care"] = days_in_care(hog)
-        hog["weigh_overdue"] = is_weigh_overdue(hog)
-        return hog
+        row = conn.execute(_HOG_SELECT + " WHERE h.id=?", (hog_id,)).fetchone()
+    hog = _row_to_dict(row)
+    if hog is None:
+        return None
+    return _enrich(hog, datetime.date.today(), settings.weigh_overdue_days)
 
 
-def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None) -> list[dict]:
-    overdue_days = settings.weigh_overdue_days
-    q = """
-    WITH ranked AS (
-      SELECT hedgehog_id, grams, weighed_at,
-             ROW_NUMBER() OVER (PARTITION BY hedgehog_id ORDER BY weighed_at DESC, id DESC) AS rn
-      FROM weight_entries
-    )
-    SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label,
-           r1.grams AS latest_weight, r1.weighed_at AS latest_weighed_at,
-           r2.grams AS prev_weight
-    FROM hedgehogs h
-    LEFT JOIN ranked r1 ON r1.hedgehog_id = h.id AND r1.rn = 1
-    LEFT JOIN ranked r2 ON r2.hedgehog_id = h.id AND r2.rn = 2
-    """
-    params = []
-    conds = []
+def _filters(status, search):
+    conds, params = [], []
     if status and status != "all":
         conds.append("h.status=?")
         params.append(status)
     if search:
         conds.append("(h.name LIKE ? OR h.tag LIKE ? OR h.found_location LIKE ?)")
-        s = f"%{search}%"
-        params += [s, s, s]
-    if conds:
-        q += " WHERE " + " AND ".join(conds)
-    q += " ORDER BY h.intake_date DESC, h.id DESC"
+        like = f"%{search}%"
+        params += [like, like, like]
+    return (" WHERE " + " AND ".join(conds)) if conds else "", params
+
+
+def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None) -> list[dict]:
+    where, params = _filters(status, search)
+    q = _HOG_SELECT + where + " ORDER BY h.intake_date DESC, h.id DESC"
     if limit:
         q += " LIMIT ?"
         params.append(limit)
     with db() as conn:
         rows = conn.execute(q, params).fetchall()
-        hogs = [_row_to_dict(r) for r in rows]
-        today_d = datetime.date.today()
-        for hog in hogs:
-            hog["weight_change"] = (hog["latest_weight"] - hog["prev_weight"]) if (hog.get("latest_weight") is not None and hog.get("prev_weight") is not None) else None
-            hog["days_in_care"] = days_in_care(hog)
-            if hog["status"] == "in_care":
-                w = hog.get("latest_weighed_at")
-                if not w:
-                    hog["weigh_overdue"] = True
-                else:
-                    try:
-                        d = datetime.date.fromisoformat(w)
-                        hog["weigh_overdue"] = (today_d - d).days >= overdue_days
-                    except Exception:
-                        hog["weigh_overdue"] = False
-            else:
-                hog["weigh_overdue"] = False
-        return hogs
+    today_d, overdue = datetime.date.today(), settings.weigh_overdue_days
+    return [_enrich(_row_to_dict(r), today_d, overdue) for r in rows]
+
+
+def count_hedgehogs(status: str = "in_care", search: str = None) -> int:
+    where, params = _filters(status, search)
+    with db() as conn:
+        return conn.execute("SELECT COUNT(*) AS c FROM hedgehogs h" + where, params).fetchone()["c"]
+
+
+def list_in_care_brief() -> list[dict]:
+    """id/tag/name of hogs in care - for <select> menus; avoids the weight lookups entirely."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, tag, name FROM hedgehogs WHERE status='in_care' ORDER BY intake_date DESC, id DESC"
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
 
 
 def days_in_care(hog: dict) -> int:
@@ -214,19 +205,6 @@ def days_in_care(hog: dict) -> int:
         return max(0, (d1 - d0).days)
     except Exception:
         return 0
-
-
-def is_weigh_overdue(hog: dict) -> bool:
-    if hog["status"] != "in_care":
-        return False
-    w = hog.get("latest_weighed_at")
-    if not w:
-        return True
-    try:
-        d = datetime.date.fromisoformat(w)
-        return (datetime.date.today() - d).days >= settings.weigh_overdue_days
-    except Exception:
-        return False
 
 
 def settings_weigh_overdue() -> int:
@@ -491,31 +469,33 @@ def archive_years() -> list[int]:
     return list(range(min_year, current_year + 2))
 
 
-def archive_hogs(search: str = None, year: int = None) -> list[dict]:
-    q = """
-    WITH ranked AS (
-      SELECT hedgehog_id, grams,
-             ROW_NUMBER() OVER (PARTITION BY hedgehog_id ORDER BY weighed_at DESC, id DESC) AS rn
-      FROM weight_entries
-    )
-    SELECT h.*, (SELECT label FROM hutches WHERE id=h.hutch_id) AS hutch_label,
-           r1.grams AS latest_weight
-    FROM hedgehogs h
-    LEFT JOIN ranked r1 ON r1.hedgehog_id = h.id AND r1.rn = 1
-    WHERE h.status IN ('archived','transferred','died')
-    """
+def _archive_where(search, year):
+    conds = ["h.status IN ('archived','transferred','died')"]
     params = []
     if search:
-        q += " AND (h.name LIKE ? OR h.tag LIKE ? OR h.outcome_date LIKE ? OR h.intake_date LIKE ?)"
-        s = f"%{search}%"
-        params += [s, s, s, s]
+        conds.append("(h.name LIKE ? OR h.tag LIKE ? OR h.outcome_date LIKE ? OR h.intake_date LIKE ?)")
+        like = f"%{search}%"
+        params += [like, like, like, like]
     if year:
-        q += " AND h.intake_date >= ? AND h.intake_date < ?"
+        conds.append("h.intake_date >= ? AND h.intake_date < ?")
         params += [f"{year}-01-01", f"{year+1}-01-01"]
-    q += " ORDER BY h.outcome_date DESC, h.id DESC"
+    return " WHERE " + " AND ".join(conds), params
+
+
+def archive_hogs(search: str = None, year: int = None, limit: int = None, offset: int = 0) -> list[dict]:
+    where, params = _archive_where(search, year)
+    q = _HOG_SELECT + where + " ORDER BY h.outcome_date DESC, h.id DESC"
+    if limit:
+        q += " LIMIT ? OFFSET ?"
+        params += [limit, max(0, offset)]
     with db() as conn:
-        rows = conn.execute(q, params).fetchall()
-        return [_row_to_dict(r) for r in rows]
+        return [_row_to_dict(r) for r in conn.execute(q, params).fetchall()]
+
+
+def count_archive(search: str = None, year: int = None) -> int:
+    where, params = _archive_where(search, year)
+    with db() as conn:
+        return conn.execute("SELECT COUNT(*) AS c FROM hedgehogs h" + where, params).fetchone()["c"]
 
 
 def season_stats(year: int = None) -> dict:
