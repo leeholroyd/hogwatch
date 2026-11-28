@@ -264,6 +264,26 @@ def latest_weight(hog_id: int):
         return _row_to_dict(row)
 
 
+
+def get_weight(weight_id: int):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM weight_entries WHERE id=?", (weight_id,)).fetchone()
+        return _row_to_dict(row)
+
+
+def update_weight(weight_id: int, grams: float, weighed_at: str = None, note=None) -> None:
+    with db() as conn:
+        if weighed_at is None:
+            conn.execute("UPDATE weight_entries SET grams=?, note=? WHERE id=?", (float(grams), note, weight_id))
+        else:
+            conn.execute("UPDATE weight_entries SET grams=?, weighed_at=?, note=? WHERE id=?", (float(grams), weighed_at, note, weight_id))
+
+
+def delete_weight(weight_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM weight_entries WHERE id=?", (weight_id,))
+
+
 def add_note(hog_id: int, ntype: str, text: str, noted_at: str = None, by_user: str = None) -> int:
     if noted_at is None:
         noted_at = datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"

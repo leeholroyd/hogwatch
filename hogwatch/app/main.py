@@ -110,6 +110,8 @@ async def create_hog(
     hutch_id = int(hutch_id) if hutch_id else None
     if not intake_date:
         intake_date = db.today()
+    if intake_date > db.today():
+        raise HTTPException(status_code=400, detail="Intake date cannot be in the future")
     data = {
         "name": name or None,
         "intake_date": intake_date,
@@ -182,6 +184,8 @@ async def update_hog(
     if not hog:
         raise HTTPException(404)
     hutch_id = int(hutch_id) if hutch_id else None
+    if intake_date and intake_date > db.today():
+        raise HTTPException(status_code=400, detail="Intake date cannot be in the future")
     data = {
         "name": name or None,
         "intake_date": intake_date or hog["intake_date"],
@@ -231,6 +235,34 @@ def weigh_submit(request: Request, hog_id: int = Form(...), grams: float = Form(
 
 
 # ---------- partials for htmx ----------
+@app.get("/weights/{weight_id}/edit", response_class=HTMLResponse)
+def edit_weight_form(request: Request, weight_id: int):
+    w = models.get_weight(weight_id)
+    if not w:
+        raise HTTPException(404)
+    hog = models.get_hedgehog(w["hedgehog_id"])
+    return templates.TemplateResponse(request, "weight_edit.html", ctx(request, weight=w, hog=hog))
+
+
+@app.post("/weights/{weight_id}/edit")
+def edit_weight_submit(request: Request, weight_id: int, grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
+    w = models.get_weight(weight_id)
+    if not w:
+        raise HTTPException(404)
+    models.update_weight(weight_id, grams, weighed_at or None, note or None)
+    return RedirectResponse(url=u(request, f"/hogs/{w['hedgehog_id']}"), status_code=303)
+
+
+@app.post("/weights/{weight_id}/delete")
+def delete_weight_submit(request: Request, weight_id: int):
+    w = models.get_weight(weight_id)
+    if not w:
+        raise HTTPException(404)
+    hog_id = w["hedgehog_id"]
+    models.delete_weight(weight_id)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
 @app.post("/partials/weight", response_class=HTMLResponse)
 def partial_weight(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
     if not weighed_at:

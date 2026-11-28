@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Edit weight — hogwatch{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Edit weight for {{ hog.tag }}</h2>
+  <form method="post" action="{{ root_path }}/weights/{{ weight.id }}/edit">
+    <label>Grams</label>
+    <input type="number" step="0.1" name="grams" value="{{ weight.grams }}" required>
+    <label>Date</label>
+    <input type="date" name="weighed_at" value="{{ weight.weighed_at }}">
+    <label>Note</label>
+    <input name="note" value="{{ weight.note or '' }}">
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn" type="submit">Save</button>
+      <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

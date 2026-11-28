@@ -6,7 +6,7 @@
   <label>Name (optional)</label>
   <input name="name" value="{{ hog.name if hog else '' }}">
   <label>Intake date</label>
-  <input type="date" name="intake_date" value="{{ hog.intake_date if hog else '' }}" required>
+  <input type="date" name="intake_date" value="{{ hog.intake_date if hog else today }}" max="{{ today }}" required>
   <label>Found location</label>
   <input name="found_location" value="{{ hog.found_location if hog else '' }}">
   <label>Finder name</label>
