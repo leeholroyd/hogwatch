@@ -5,6 +5,8 @@
 {% set target = target %}
 {% set tmin = minv if minv < target else target %}
 {% set tmax = maxv if maxv > target else target %}
+{% if overwinter < tmin %}{% set tmin = overwinter %}{% endif %}
+{% if overwinter > tmax %}{% set tmax = overwinter %}{% endif %}
 {% if tmin == tmax %}{% set tmin = tmin-1 %}{% set tmax = tmax+1 %}{% endif %}
 {% set ords = [] %}{% for w in weights %}{% set _ = ords.append(w.weighed_at|ordinal) %}{% endfor %}
 {% set minord = ords|min %}{% set maxord = ords|max %}

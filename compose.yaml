@@ -1,12 +1,13 @@
 services:
   hogwatch:
-    build: .
+    build: ./hogwatch
     container_name: hogwatch
     restart: unless-stopped
     environment:
       DATA_DIR: /data
       AUTH_USER_HEADER: ${AUTH_USER_HEADER:-X-Forwarded-User}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       TARGET_RELEASE_WEIGHT_G: ${TARGET_RELEASE_WEIGHT_G:-1000}
       OVERWINTER_WEIGHT_THRESHOLD_G: ${OVERWINTER_WEIGHT_THRESHOLD_G:-1200}
       WEIGH_OVERDUE_DAYS: ${WEIGH_OVERDUE_DAYS:-2}

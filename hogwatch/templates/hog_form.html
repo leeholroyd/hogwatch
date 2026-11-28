@@ -51,6 +51,6 @@
   <label>Photo (optional)</label>
   <input type="file" name="photo" accept="image/*">
   <button class="btn" type="submit">Save</button>
-  <a class="btn secondary" href="{% if hog %}/hogs/{{ hog.id }}{% else %}/{% endif %}">Cancel</a>
+  <a class="btn secondary" href="{{ root_path }}{% if hog %}/hogs/{{ hog.id }}{% else %}/{% endif %}">Cancel</a>
 </form>
 {% endblock %}

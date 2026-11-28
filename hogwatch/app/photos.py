@@ -14,6 +14,10 @@ def _validate_and_open(file_storage):
         raise ValueError("image too large (max 10 MB)")
     try:
         img = Image.open(file_storage)
+        try:
+            img.draft("RGB", (settings.photo_max_px, settings.photo_max_px))
+        except Exception:
+            pass
         img.load()
     except Exception:
         raise ValueError("invalid image file")
@@ -37,10 +41,6 @@ def save_photo(file_storage, base: str) -> str:
     filename = f"{safe}.jpg"
     dest = os.path.join(settings.photos_dir, filename)
     img = _validate_and_open(file_storage)
-    try:
-        img.draft("RGB", (settings.photo_max_px, settings.photo_max_px))
-    except Exception:
-        pass
     max_px = max(1, settings.photo_max_px)
     img.thumbnail((max_px, max_px), reducing_gap=2.0)
     img.save(dest, "JPEG", quality=85, optimize=True)

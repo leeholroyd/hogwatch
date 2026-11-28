@@ -3,6 +3,7 @@ import sqlite3
 import datetime
 import glob
 import logging
+from contextlib import closing
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -29,21 +30,14 @@ def _backup_once():
             raise FileNotFoundError("database not found")
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         dst = os.path.join(settings.backups_dir, f"hogwatch-{stamp}.db")
-        src_conn = sqlite3.connect(settings.db_path, timeout=30)
-        dst_conn = sqlite3.connect(dst)
-        try:
+        with closing(sqlite3.connect(settings.db_path, timeout=30)) as src_conn, \
+             closing(sqlite3.connect(dst)) as dst_conn:
             with dst_conn:
                 src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-            src_conn.close()
-        # verify
-        vconn = sqlite3.connect(dst)
-        check = vconn.execute("PRAGMA integrity_check").fetchone()
-        vconn.close()
+        with closing(sqlite3.connect(dst)) as vconn:
+            check = vconn.execute("PRAGMA integrity_check").fetchone()
         if not check or check[0] != "ok":
             raise RuntimeError("backup integrity check failed")
-        # prune
         files = sorted(glob.glob(os.path.join(settings.backups_dir, "hogwatch-*.db")))
         keep = max(1, settings.backup_keep)
         while len(files) > keep:

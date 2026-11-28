@@ -59,3 +59,51 @@ def test_export_csv():
 def test_settings_page():
     r = client.get("/settings")
     assert r.status_code == 200
+
+
+def test_ingress_path_no_protocol_relative_location():
+    r = client.post("/hogs", data={
+        "intake_date": "2025-03-01", "intake_weight_g": 300,
+    }, headers={"X-Ingress-Path": "//evil.example"}, follow_redirects=False)
+    assert r.status_code in (303, 200)
+    loc = r.headers.get("location", "")
+    assert not loc.startswith("//")
+    assert "evil.example" not in loc
+
+
+def test_ingress_path_valid_prefix():
+    r = client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/abc"})
+    assert r.status_code == 200
+
+
+def test_xss_hutch_id_escaped():
+    r = client.post("/hogs", data={
+        "intake_date": "2025-03-01", "intake_weight_g": 300,
+        "hutch_id": "<script>alert(1)</script>",
+    }, follow_redirects=False)
+    assert r.status_code == 400
+    assert "<script" not in r.text
+
+
+def test_nonexistent_hutch_400():
+    r = client.post("/hogs", data={
+        "intake_date": "2025-03-01", "intake_weight_g": 300, "hutch_id": "99999",
+    }, follow_redirects=False)
+    assert r.status_code == 400
+
+
+def test_nan_weight_400():
+    r = client.post("/weigh", data={"hog_id": 1, "grams": "nan"}, follow_redirects=False)
+    assert r.status_code == 400
+
+
+def test_inf_weight_400():
+    r = client.post("/weigh", data={"hog_id": 1, "grams": "inf"}, follow_redirects=False)
+    assert r.status_code == 400
+
+
+def test_future_weigh_date_400():
+    r = client.post("/weigh", data={
+        "hog_id": 1, "grams": 300, "weighed_at": "2099-01-01",
+    }, follow_redirects=False)
+    assert r.status_code == 400

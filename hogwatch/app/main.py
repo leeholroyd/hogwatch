@@ -2,8 +2,9 @@ import os
 import math
 import datetime
 import ipaddress
-import datetime
+import sqlite3
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 from typing import Optional
 
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException
@@ -14,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 
 from .settings import settings
 from . import db, models
-from .photos import save_photo
+from .photos import save_photo, delete_photo_file
 from . import backup
 from .backup import start_backup_scheduler
 
@@ -22,124 +23,14 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-
-os.makedirs(settings.data_dir, exist_ok=True)
-os.makedirs(settings.photos_dir, exist_ok=True)
-os.makedirs(settings.backups_dir, exist_ok=True)
-os.makedirs(STATIC_DIR, exist_ok=True)
-
-app = FastAPI(title="hogwatch", version="0.1.6")
-
-if os.path.isdir(STATIC_DIR):
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-if os.path.isdir(settings.photos_dir):
-    app.mount("/photos", StaticFiles(directory=settings.photos_dir), name="photos")
-
-templates = Jinja2Templates(directory=TEMPLATES_DIR)
-templates.env.auto_reload = False
-
-
-@app.exception_handler(ValueError)
-async def value_error_handler(request: Request, exc: ValueError):
-    return HTMLResponse(f"<div class='card'><h2>Invalid input</h2><p>{exc}</p><a class='btn' href='{u(request, '/') }'>Home</a></div>", status_code=400)
-
-
-def _date_ordinal(value):
-    try:
-        return datetime.date.fromisoformat(str(value)).toordinal()
-    except Exception:
-        return 0
-
-templates.env.filters["ordinal"] = _date_ordinal
-
-
-def ingress_path(request: Request) -> str:
-    return getattr(request.state, "ingress_path", "") or ""
-
-
-def u(request: Request, path: str) -> str:
-    base = ingress_path(request)
-    if not path.startswith("/"):
-        path = "/" + path
-    return f"{base}{path}"
-
-
-app.add_middleware(GZipMiddleware, minimum_size=500)
-
-@app.middleware("http")
-async def ingress_middleware(request: Request, call_next):
-    raw = (request.headers.get("X-Ingress-Path") or "").strip()
-    ingress_path = ""
-    if raw:
-        parts = urlsplit(raw)
-        if parts.scheme == "" and parts.netloc == "" and raw.startswith("/") and "\\" not in raw:
-            # reject protocol-relative and traversal
-            if not raw.startswith("//") and ".." not in raw.split("/"):
-                # control chars
-                if all(ord(c) >= 32 for c in raw):
-                    ingress_path = raw.rstrip("/")
-    request.state.ingress_path = ingress_path
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def auth_middleware(request: Request, call_next):
-    client_host = request.client.host if request.client else None
-    trusted = True
-    if client_host:
-        try:
-            ip = ipaddress.ip_address(client_host)
-            trusted = ip.is_loopback or ip.is_private
-        except ValueError:
-            trusted = False
-    user = None
-    if trusted:
-        user = request.headers.get(settings.auth_user_header)
-        if not user:
-            for h in ("X-Remote-User-Name", "X-Remote-User-ID", "X-Forwarded-User"):
-                v = request.headers.get(h)
-                if v:
-                    user = v
-                    break
-    request.state.user = user
-    if settings.auth_required and not user and not request.url.path.startswith("/healthz"):
-        return HTMLResponse("Unauthorized", status_code=401)
-    return await call_next(request)
-@app.middleware("http")
-async def cache_photos_middleware(request: Request, call_next):
-    response = await call_next(request)
-    if request.url.path.startswith("/photos/") or request.url.path.startswith("/static/"):
-        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-    return response
-
-
-@app.middleware("http")
-async def csrf_middleware(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        origin = request.headers.get("origin")
-        if origin:
-            host = request.headers.get("host", "")
-            allowed = {f"http://{host}", f"https://{host}"}
-            # HA ingress requests may carry the HA origin; allow when ingress header present
-            if request.headers.get("X-Ingress-Path") and origin not in allowed:
-                # be lenient for ingress; HA origin is same site in practice
-                pass
-            elif origin not in allowed and not request.headers.get("X-Ingress-Path"):
-                return HTMLResponse("CSRF check failed", status_code=403)
-    return await call_next(request)
-
-
-
-
-@app.on_event("startup")
-def startup():
+@asynccontextmanager
+async def lifespan(app):
     db.init_db()
     options_path = os.path.join(settings.data_dir, "options.json")
     if os.path.exists(options_path):
         try:
             import json
             opts = json.load(open(options_path))
-            # Only apply keys actually present in options; never clobber DB values with env defaults.
             provided = {}
             if "auth_required" in opts:
                 settings.auth_required = bool(opts["auth_required"])
@@ -159,11 +50,14 @@ def startup():
                 provided["backup_keep"] = settings.backup_keep
             if "backup_time" in opts:
                 settings.backup_time = str(opts["backup_time"])
+            if "photo_max_px" in opts:
+                settings.photo_max_px = int(opts["photo_max_px"])
+                provided["photo_max_px"] = settings.photo_max_px
             if "seed" in opts:
                 settings.seed = bool(opts["seed"])
-            if provided:
-                # partial update: only provided keys
-                db.update_settings_partial(provided)
+            existing = db.get_settings_row()
+            if existing is None and provided:
+                db.update_settings_row(provided)
         except Exception:
             pass
     db.sync_settings_from_db()
@@ -171,18 +65,129 @@ def startup():
         from . import seed
         seed.run()
     start_backup_scheduler()
-
-
-
-@app.on_event("shutdown")
-def shutdown_event():
+    yield
     try:
         from .backup import _scheduler as _sched
         if _sched is not None:
             _sched.shutdown(wait=False)
     except Exception:
         pass
+    try:
+        c = sqlite3.connect(settings.db_path)
+        c.execute("PRAGMA optimize")
+        c.close()
+    except Exception:
+        pass
 
+app = FastAPI(title="hogwatch", version="0.1.12", lifespan=lifespan)
+
+if os.path.isdir(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if os.path.isdir(settings.photos_dir):
+    app.mount("/photos", StaticFiles(directory=settings.photos_dir), name="photos")
+
+templates = Jinja2Templates(directory=TEMPLATES_DIR)
+templates.env.auto_reload = False
+
+
+def _date_ordinal(value):
+    try:
+        return datetime.date.fromisoformat(str(value)).toordinal()
+    except Exception:
+        return 0
+
+templates.env.filters["ordinal"] = _date_ordinal
+
+
+@app.exception_handler(ValueError)
+async def value_error_handler(request: Request, exc: ValueError):
+    import html as _html
+    msg = _html.escape(str(exc))
+    return HTMLResponse(f"<div class='card'><h2>Invalid input</h2><p>{msg}</p><a class='btn' href='{u(request, '/') }'>Home</a></div>", status_code=400)
+
+
+@app.middleware("http")
+async def ingress_middleware(request: Request, call_next):
+    raw = (request.headers.get("X-Ingress-Path") or "").strip()
+    ingress_path = ""
+    if raw:
+        parts = urlsplit(raw)
+        if parts.scheme == "" and parts.netloc == "" and raw.startswith("/") and not raw.startswith("//"):
+            if ".." not in raw.split("/") and "\\\\" not in raw and all(ord(c) >= 32 for c in raw):
+                ingress_path = raw.rstrip("/")
+    request.state.ingress_path = ingress_path
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    trusted = False
+    if client_host is None:
+        trusted = True
+    else:
+        try:
+            ip = ipaddress.ip_address(client_host)
+            if ip.is_loopback:
+                trusted = True
+            else:
+                for cidr in [x.strip() for x in os.getenv("TRUSTED_PROXIES", "").split(",") if x.strip()]:
+                    try:
+                        if ip in ipaddress.ip_network(cidr, strict=False):
+                            trusted = True
+                            break
+                    except ValueError:
+                        pass
+        except ValueError:
+            trusted = False
+    user = None
+    if trusted:
+        user = request.headers.get(settings.auth_user_header)
+        if not user:
+            for h in ("X-Remote-User-Name", "X-Remote-User-ID", "X-Forwarded-User"):
+                v = request.headers.get(h)
+                if v:
+                    user = v
+                    break
+    request.state.user = user
+    if settings.auth_required and not user and not request.url.path.startswith("/healthz"):
+        return HTMLResponse("Unauthorized", status_code=401)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def cache_photos_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/photos/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif request.url.path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=300")
+    return response
+
+
+@app.middleware("http")
+async def csrf_middleware(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        hx = request.headers.get("hx-request")
+        if origin:
+            host = request.headers.get("host", "")
+            allowed = {f"http://{host}", f"https://{host}"}
+            if origin not in allowed and not hx:
+                return HTMLResponse("CSRF check failed", status_code=403)
+    return await call_next(request)
+
+
+
+def ingress_path(request: Request) -> str:
+    return getattr(request.state, "ingress_path", "") or ""
+
+
+def u(request: Request, path: str) -> str:
+    base = ingress_path(request)
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"{base}{path}"
 
 
 def ctx(request: Request, **kwargs):
@@ -198,7 +203,8 @@ def healthz():
             conn.execute("SELECT 1").fetchone()
     except Exception:
         ok = False
-    return {"ok": ok, "backup": backup.last_backup_status()}
+    status = 200 if ok else 503
+    return JSONResponse({"ok": ok, "backup": backup.last_backup_status()}, status_code=status)
 
 
 # ---------- home ----------
@@ -214,7 +220,7 @@ def home(request: Request, q: str = ""):
 @app.get("/hogs/new", response_class=HTMLResponse)
 def new_hog_form(request: Request):
     hutches = models.list_hutches()
-    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action="/hogs"))
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action=u(request, "/hogs")))
 
 
 @app.post("/hogs")
@@ -233,6 +239,8 @@ async def create_hog(
     photo: Optional[UploadFile] = File(None),
 ):
     hutch_id = int(hutch_id) if hutch_id else None
+    if hutch_id is not None and models.get_hutch(hutch_id) is None:
+        raise HTTPException(status_code=400, detail="Hutch does not exist")
     if not intake_date:
         intake_date = db.today()
     try:
@@ -241,6 +249,8 @@ async def create_hog(
         raise HTTPException(status_code=400, detail="Invalid intake date")
     if intake_date > db.today():
         raise HTTPException(status_code=400, detail="Intake date cannot be in the future")
+    if not math.isfinite(intake_weight_g) or intake_weight_g <= 0:
+        raise HTTPException(status_code=400, detail="Intake weight must be positive")
     data = {
         "name": name or None,
         "intake_date": intake_date,
@@ -255,18 +265,36 @@ async def create_hog(
         "status": "in_care",
     }
     photo_path = None
-    # generate tag first so photo filename is unique and validated before insert
-    with db.db() as conn:
-        tag = models.next_tag(conn)
-    data["tag"] = tag
     if photo is not None and photo.filename:
         try:
-            photo_path = save_photo(photo.file, f"{tag}-{db.today()}-{__import__('uuid').uuid4().hex[:6]}")
+            photo_path = save_photo(photo.file, f"{'placeholder'}-{db.today()}-{__import__('uuid').uuid4().hex[:6]}")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    hog_id = models.create_hedgehog(data, photo_path=photo_path, by_user=getattr(request.state, "user", None))
-    if photo_path:
-        models.add_photo(hog_id, photo_path, taken_at=data["intake_date"], note="Intake photo", by_user=getattr(request.state, "user", None))
+    try:
+        hog_id = models.create_hedgehog(data, photo_path=None, by_user=getattr(request.state, "user", None))
+    except ValueError as exc:
+        if photo_path:
+            delete_photo_file(photo_path)
+        raise HTTPException(status_code=400, detail=str(exc))
+    hog = models.get_hedgehog(hog_id)
+    tag = hog["tag"]
+    # rename saved photo to real tag if it used a placeholder
+    if photo_path and photo_path.startswith("placeholder-"):
+        new_path = f"{tag}-{intake_date}-{__import__('uuid').uuid4().hex[:6]}.jpg"
+        import os as _os
+        old_full = _os.path.join(settings.photos_dir, photo_path)
+        new_full = _os.path.join(settings.photos_dir, new_path)
+        try:
+            _os.rename(old_full, new_full)
+            thumb_old = _os.path.join(settings.photos_dir, "thumb_" + photo_path)
+            thumb_new = _os.path.join(settings.photos_dir, "thumb_" + new_path)
+            if _os.path.exists(thumb_old):
+                _os.rename(thumb_old, thumb_new)
+        except OSError:
+            pass
+        photo_path = new_path
+        models.add_photo(hog_id, photo_path, taken_at=intake_date, note="Intake photo", by_user=getattr(request.state, "user", None))
+        models.update_hedgehog(hog_id, {}, photo_path=photo_path)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
@@ -282,7 +310,6 @@ def hog_detail(request: Request, hog_id: int):
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
     hutches = models.list_hutches()
-    # timeline of major events
     events = []
     events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({hog['intake_weight_g']}g)"})
     for ph in photos:
@@ -302,7 +329,7 @@ def edit_hog_form(request: Request, hog_id: int):
     if not hog:
         raise HTTPException(404)
     hutches = models.list_hutches()
-    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=f"/hogs/{hog_id}"))
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=u(request, f"/hogs/{hog_id}")))
 
 
 @app.post("/hogs/{hog_id}")
@@ -328,6 +355,8 @@ async def update_hog(
     if not hog:
         raise HTTPException(404)
     hutch_id = int(hutch_id) if hutch_id else None
+    if hutch_id is not None and models.get_hutch(hutch_id) is None:
+        raise HTTPException(status_code=400, detail="Hutch does not exist")
     if intake_date:
         try:
             datetime.date.fromisoformat(intake_date)
@@ -335,6 +364,13 @@ async def update_hog(
             raise HTTPException(status_code=400, detail="Invalid intake date")
         if intake_date > db.today():
             raise HTTPException(status_code=400, detail="Intake date cannot be in the future")
+    if outcome_date:
+        try:
+            datetime.date.fromisoformat(outcome_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid outcome date")
+    if not math.isfinite(intake_weight_g) or intake_weight_g <= 0:
+        raise HTTPException(status_code=400, detail="Intake weight must be positive")
     data = {
         "name": name or None,
         "intake_date": intake_date or hog["intake_date"],
@@ -350,14 +386,17 @@ async def update_hog(
         "outcome_date": outcome_date or None,
         "release_site": release_site or None,
     }
-    photo_path = None
+    try:
+        models.update_hedgehog(hog_id, data, photo_path=None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if photo is not None and photo.filename:
         try:
             photo_path = save_photo(photo.file, f"{hog['tag']}-{db.today()}-{__import__('uuid').uuid4().hex[:6]}")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         models.add_photo(hog_id, photo_path, taken_at=db.today(), note="Updated photo", by_user=getattr(request.state, "user", None))
-    models.update_hedgehog(hog_id, data, photo_path=photo_path)
+        models.update_hedgehog(hog_id, {}, photo_path=photo_path)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
@@ -384,8 +423,6 @@ async def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...)
 
 @app.post("/photo/{photo_id}/delete")
 def delete_photo_submit(request: Request, photo_id: int):
-    # find hog via photo
-    # models has no get_photo; query
     from app import db as _db
     with _db.db() as conn:
         row = conn.execute("SELECT hedgehog_id FROM photos WHERE id=?", (photo_id,)).fetchone()
@@ -411,6 +448,11 @@ def set_profile_photo(request: Request, photo_id: int):
 
 @app.post("/hogs/{hog_id}/status")
 def update_status(request: Request, hog_id: int, status: str = Form(...), outcome_date: str = Form(""), release_site: str = Form("")):
+    if outcome_date:
+        try:
+            datetime.date.fromisoformat(outcome_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid outcome date")
     models.change_status(hog_id, status, outcome_date or None, release_site or None)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
@@ -464,7 +506,7 @@ def edit_weight_submit(request: Request, weight_id: int, grams: float = Form(...
     w = models.get_weight(weight_id)
     if not w:
         raise HTTPException(404)
-    models.update_weight(weight_id, grams, weighed_at or None, note or None)
+    models.update_weight(weight_id, grams, weighed_at or None, note)
     return RedirectResponse(url=u(request, f"/hogs/{w['hedgehog_id']}"), status_code=303)
 
 
@@ -509,6 +551,11 @@ def partial_delete_weight(request: Request, weight_id: int):
 
 @app.post("/partials/note", response_class=HTMLResponse)
 def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...), text: str = Form(...), noted_at: str = Form("")):
+    if noted_at:
+        try:
+            datetime.datetime.fromisoformat(noted_at)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid note timestamp")
     if "HX-Request" not in request.headers:
         models.add_note(hog_id, type, text, noted_at or None, by_user=getattr(request.state, "user", None))
         return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
@@ -537,8 +584,8 @@ def hutches_manage(request: Request):
 def create_hutch(request: Request, label: str = Form(...), notes: str = Form("")):
     try:
         models.create_hutch(label, notes or None)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Hutch label already exists or invalid")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
 
 
@@ -554,6 +601,8 @@ def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] 
         hutch_id = int(hutch_id) if hutch_id else None
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid hutch")
+    if hutch_id is not None and models.get_hutch(hutch_id) is None:
+        raise HTTPException(status_code=400, detail="Hutch does not exist")
     models.move_hog(hog_id, hutch_id)
     return RedirectResponse(url=u(request, "/hutches"), status_code=303)
 
@@ -577,15 +626,7 @@ def archive(request: Request, q: str = "", year: Optional[str] = None):
             show_all = False
     hogs = models.archive_hogs(search=q or None, year=year_int)
     stats = models.season_stats(year_int if year_int else current_year)
-    with db.db() as conn:
-        row = conn.execute("SELECT MIN(intake_date) AS d FROM hedgehogs").fetchone()
-    min_year = current_year
-    if row and row["d"]:
-        try:
-            min_year = int(str(row["d"])[:4])
-        except Exception:
-            min_year = current_year
-    years = list(range(min_year, current_year + 2))
+    years = models.archive_years()
     return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years, current_year=current_year))
 
 

@@ -17,7 +17,7 @@
     <span class="badge in_care">in care</span>
   </div>
   <small style="color:var(--muted);">{{ hog.tag }}</small>
-  {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" alt="photo" loading="lazy" decoding="async" style="width:72px;height:72px;object-fit:cover;border-radius:10px;margin:8px 0;box-shadow:var(--shadow);">{% endif %}
+  {% if hog.photo_path %}<img src="{{ root_path }}/photos/thumb_{{ hog.photo_path }}" loading="lazy" decoding="async" alt="photo" style="width:72px;height:72px;object-fit:cover;border-radius:10px;margin:8px 0;box-shadow:var(--shadow);">{% endif %}
   <div style="margin-top:8px; display:grid; gap:4px;">
     <div>🏠 {{ hog.hutch_label or 'Unhoused' }} · Day {{ hog.days_in_care }}</div>
     <div>⚖️ {{ hog.latest_weight or '—' }}g
@@ -46,7 +46,7 @@
     <span class="badge released">released</span>
   </div>
   <small style="color:var(--muted);">{{ hog.tag }} · released {{ hog.outcome_date or '' }}</small>
-  {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" alt="photo" loading="lazy" decoding="async" style="width:72px;height:72px;object-fit:cover;border-radius:10px;margin:8px 0;box-shadow:var(--shadow);">{% endif %}
+  {% if hog.photo_path %}<img src="{{ root_path }}/photos/thumb_{{ hog.photo_path }}" loading="lazy" decoding="async" alt="photo" style="width:72px;height:72px;object-fit:cover;border-radius:10px;margin:8px 0;box-shadow:var(--shadow);">{% endif %}
   <div style="margin-top:8px;">⚖️ {{ hog.latest_weight or '—' }}g</div>
   <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
     <a class="btn sm ghost" href="{{ root_path }}/hogs/{{ hog.id }}">Detail</a>
