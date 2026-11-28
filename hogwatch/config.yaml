@@ -2,7 +2,7 @@ name: hogwatch
 version: 0.1.0
 slug: hogwatch
 description: Hedgehog rescue patient log (intake to release)
-url: https://github.com/leeholroyd/opencode
+url: https://github.com/leeholroyd/hogwatch
 arch:
   - aarch64
   - amd64
