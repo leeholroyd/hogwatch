@@ -144,12 +144,21 @@ def hog_detail(request: Request, hog_id: int):
         raise HTTPException(404)
     weights = models.list_weights(hog_id)
     notes = models.list_notes(hog_id)
+    photos = models.list_photos(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
     hutches = models.list_hutches()
+    # timeline of major events
+    events = []
+    events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({hog['intake_weight_g']}g)"})
+    for ph in photos:
+        events.append({"date": ph["taken_at"], "type": "photo", "text": "Photo added", "path": ph["path"]})
+    if hog["status"] in ("released", "archived", "transferred", "died") and hog.get("outcome_date"):
+        events.append({"date": hog["outcome_date"], "type": hog["status"], "text": hog["status"].replace("_", " ").title()})
+    events.sort(key=lambda e: e["date"], reverse=True)
     return templates.TemplateResponse(request,
         "hog_detail.html",
-        ctx(request, hog=hog, weights=weights, notes=notes, target=target, overwinter=overwinter, hutches=hutches),
+        ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target, overwinter=overwinter, hutches=hutches),
     )
 
 
@@ -206,6 +215,34 @@ async def update_hog(
     if photo is not None and photo.filename:
         photo_path = save_photo(photo.file, hog["tag"])
     models.update_hedgehog(hog_id, data, photo_path=photo_path)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/hogs/{hog_id}/photos")
+async def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...), taken_at: str = Form(""), note: str = Form("")):
+    hog = models.get_hedgehog(hog_id)
+    if not hog:
+        raise HTTPException(404)
+    if not taken_at:
+        taken_at = db.today()
+    if taken_at > db.today():
+        raise HTTPException(status_code=400, detail="Photo date cannot be in the future")
+    path = save_photo(photo.file, f"{hog['tag']}-{taken_at}-{__import__('uuid').uuid4().hex[:6]}")
+    models.add_photo(hog_id, path, taken_at, note or None, by_user=getattr(request.state, "user", None))
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/photos/{photo_id}/delete")
+def delete_photo_submit(request: Request, photo_id: int):
+    # find hog via photo
+    # models has no get_photo; query
+    from app import db as _db
+    with _db.db() as conn:
+        row = conn.execute("SELECT hedgehog_id FROM photos WHERE id=?", (photo_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    hog_id = row["hedgehog_id"]
+    models.delete_photo(photo_id)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 

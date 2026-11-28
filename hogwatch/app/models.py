@@ -305,6 +305,35 @@ def list_notes(hog_id: int) -> list[dict]:
         return [_row_to_dict(r) for r in rows]
 
 
+
+def add_photo(hog_id: int, path: str, taken_at: str = None, note: str = None, by_user: str = None) -> int:
+    if taken_at is None:
+        taken_at = today()
+    with db() as conn:
+        cur = conn.execute(
+            """INSERT INTO photos (hedgehog_id, taken_at, path, note, by_user, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (hog_id, taken_at, path, note, by_user, now_iso()),
+        )
+        # update primary photo
+        conn.execute("UPDATE hedgehogs SET photo_path=?, updated_at=? WHERE id=?", (path, now_iso(), hog_id))
+        return cur.lastrowid
+
+
+def list_photos(hog_id: int) -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM photos WHERE hedgehog_id=? ORDER BY taken_at DESC, id DESC",
+            (hog_id,),
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
+
+
+def delete_photo(photo_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM photos WHERE id=?", (photo_id,))
+
+
 def move_hog(hog_id: int, hutch_id) -> None:
     update_hedgehog(hog_id, {"hutch_id": hutch_id})
 

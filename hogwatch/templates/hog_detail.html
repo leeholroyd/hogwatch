@@ -9,13 +9,23 @@
   {% if hog.status != 'in_care' %}
     <div>Outcome: {{ hog.status }} on {{ hog.outcome_date }} {% if hog.release_site %}at {{ hog.release_site }}{% endif %}</div>
   {% endif %}
-  <div style="margin-top:8px;">
+  <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
     <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}/edit">Edit</a>
     {% if hog.status=='in_care' %}
     <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
       <input type="hidden" name="status" value="released">
       <button class="btn" type="submit">Mark released</button>
     </form>
+    {% else %}
+    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
+      <input type="hidden" name="status" value="in_care">
+      <button class="btn warn" type="submit">Return to care</button>
+    </form>
+    {% if hog.status=='released' %}
+    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
+      <button class="btn secondary" type="submit">Archive</button>
+    </form>
+    {% endif %}
     {% endif %}
   </div>
 </div>
@@ -39,6 +49,51 @@
     <input name="note">
     <button class="btn" type="submit">Save weight</button>
   </form>
+</div>
+
+<div class="card">
+  <h3>Photos</h3>
+  {% if photos %}
+  <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px;">
+    {% for ph in photos %}
+    <div style="position:relative;">
+      <img src="{{ root_path }}/photos/{{ ph.path }}" alt="photo" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);">
+      <div style="font-size:.75rem; color:var(--muted); margin-top:4px;">{{ ph.taken_at }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
+      <form method="post" action="{{ root_path }}/photos/{{ ph.id }}/delete" style="position:absolute; top:4px; right:4px;">
+        <button class="btn sm danger" type="submit" style="padding:2px 6px; min-height:24px;">×</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No photos yet.</div>
+  {% endif %}
+  <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data" style="margin-top:10px;">
+    <label>Add photo</label>
+    <input type="file" name="photo" accept="image/*" required>
+    <label>Date taken</label>
+    <input type="date" name="taken_at" value="{{ today }}">
+    <label>Note (optional)</label>
+    <input name="note">
+    <button class="btn sm" type="submit">Upload photo</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Timeline</h3>
+  {% if events %}
+  <ul style="list-style:none; padding:0; margin:0;">
+    {% for e in events %}
+    <li style="padding:8px 0; border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center;">
+      <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died'] else 'in_care' }}">{{ e.type }}</span>
+      <span style="flex:1;">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/{{ e.path }}" style="width:40px;height:40px;object-fit:cover;border-radius:6px;vertical-align:middle;">{% endif %}</span>
+      <span style="color:var(--muted); font-size:.8rem;">{{ e.date }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">No events yet.</div>
+  {% endif %}
 </div>
 
 <div class="card">

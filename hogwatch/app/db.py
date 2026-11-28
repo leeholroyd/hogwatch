@@ -55,6 +55,16 @@ CREATE TABLE IF NOT EXISTS care_notes (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    taken_at TEXT NOT NULL,
+    path TEXT NOT NULL,
+    note TEXT,
+    by_user TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     target_release_weight_g REAL NOT NULL,
@@ -71,6 +81,7 @@ CREATE INDEX IF NOT EXISTS idx_hedgehogs_hutch ON hedgehogs(hutch_id);
 CREATE INDEX IF NOT EXISTS idx_hedgehogs_intake ON hedgehogs(intake_date);
 CREATE INDEX IF NOT EXISTS idx_weights_hog ON weight_entries(hedgehog_id, weighed_at);
 CREATE INDEX IF NOT EXISTS idx_notes_hog ON care_notes(hedgehog_id, noted_at);
+CREATE INDEX IF NOT EXISTS idx_photos_hog ON photos(hedgehog_id, taken_at);
 """
 
 
