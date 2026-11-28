@@ -82,7 +82,7 @@ def healthz():
 def home(request: Request, q: str = ""):
     hogs = models.list_hedgehogs(status="in_care", search=q or None)
     overdue = [h for h in hogs if h.get("weigh_overdue")]
-    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, q=q, overdue_count=len(overdue)))
+    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, q=q, overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
 
 
 # ---------- intake ----------

@@ -3,7 +3,7 @@
 {% block content %}
 <div class="card">
   <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
-  <div>Status: {{ hog.status }} · Hutch: {{ hog.hutch_label or '—' }} · Day {{ hog.days_in_care if hog.status=='in_care' else '' }}</div>
+  <div style="margin-bottom:6px;"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span> · Hutch: {{ hog.hutch_label or '—' }} {% if hog.status=='in_care' %}· Day {{ hog.days_in_care }}{% endif %}</div>
   {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" style="max-width:100%;border-radius:8px;margin:8px 0">{% endif %}
   <div>Intake: {{ hog.intake_date }} · Intake weight: {{ hog.intake_weight_g }}g</div>
   {% if hog.status != 'in_care' %}

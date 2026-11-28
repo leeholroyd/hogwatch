@@ -1,30 +1,37 @@
 {% extends "base.html" %}
 {% block title %}Home — hogwatch{% endblock %}
 {% block content %}
-<form method="get" action="{{ root_path }}/" style="margin-bottom:12px;">
-  <input name="q" value="{{ q }}" placeholder="Search name/tag/location">
+<form method="get" action="{{ root_path }}/" style="margin-bottom:12px; display:flex; gap:8px;">
+  <input name="q" value="{{ q }}" placeholder="Search name, tag or location" style="margin:0;">
+  <button class="btn sm" type="submit">Search</button>
 </form>
 {% if overdue_count %}
-<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in {{ weigh_overdue_days if weigh_overdue_days is defined else 2 }} days</div>
+<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in the last {{ weigh_overdue_days if weigh_overdue_days is defined else 2 }} days</div>
 {% endif %}
 {% for hog in hogs %}
 <div class="card">
-  <h2><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a> <small>({{ hog.tag }})</small></h2>
-  <div>Hutch: {{ hog.hutch_label or '—' }} · Day {{ hog.days_in_care }}</div>
-  <div>Latest weight: {{ hog.latest_weight or '—' }}g
-    {% if hog.weight_change is not none %}
-      <span class="weight-change {{ 'pos' if hog.weight_change>=0 else 'neg' }}">
-        ({{ '+' if hog.weight_change>=0 else '' }}{{ hog.weight_change }}g)
-      </span>
-    {% endif %}
+  <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+    <h2 style="margin:0;"><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a></h2>
+    <span class="badge in_care">in care</span>
   </div>
-  {% if hog.weigh_overdue %}<div class="flag">Not weighed recently</div>{% endif %}
-  <div style="margin-top:8px;">
-    <a class="btn" href="{{ root_path }}/weigh?hog_id={{ hog.id }}">Weigh</a>
-    <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}">Detail</a>
+  <small style="color:var(--muted);">{{ hog.tag }}</small>
+  <div style="margin-top:8px; display:grid; gap:4px;">
+    <div>🏠 {{ hog.hutch_label or 'Unhoused' }} · Day {{ hog.days_in_care }}</div>
+    <div>⚖️ {{ hog.latest_weight or '—' }}g
+      {% if hog.weight_change is not none %}
+        <span class="weight-change {{ 'pos' if hog.weight_change>=0 else 'neg' }}">
+          ({{ '+' if hog.weight_change>=0 else '' }}{{ hog.weight_change }}g)
+        </span>
+      {% endif %}
+    </div>
+  </div>
+  {% if hog.weigh_overdue %}<div style="margin-top:8px;"><span class="badge overdue">weigh overdue</span></div>{% endif %}
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+    <a class="btn sm" href="{{ root_path }}/weigh?hog_id={{ hog.id }}">Weigh</a>
+    <a class="btn sm ghost" href="{{ root_path }}/hogs/{{ hog.id }}">Detail</a>
   </div>
 </div>
 {% else %}
-<div class="card">No hogs in care.</div>
+<div class="card empty">No hogs in care yet. <a href="{{ root_path }}/hogs/new">Add an intake</a>.</div>
 {% endfor %}
 {% endblock %}
