@@ -1,0 +1,334 @@
+import os
+import datetime
+from typing import Optional
+
+from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException, Query
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .settings import settings
+from . import db, models
+from .photos import save_photo, photo_url
+from .backup import start_backup_scheduler
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+app = FastAPI(title="hogwatch", version="0.1.0")
+
+os.makedirs(settings.data_dir, exist_ok=True)
+os.makedirs(settings.photos_dir, exist_ok=True)
+os.makedirs(settings.backups_dir, exist_ok=True)
+os.makedirs(STATIC_DIR, exist_ok=True)
+
+if os.path.isdir(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if os.path.isdir(settings.photos_dir):
+    app.mount("/photos", StaticFiles(directory=settings.photos_dir), name="photos")
+
+templates = Jinja2Templates(directory=TEMPLATES_DIR)
+
+
+def ingress_path(request: Request) -> str:
+    return getattr(request.state, "ingress_path", "") or ""
+
+
+def u(request: Request, path: str) -> str:
+    base = ingress_path(request)
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"{base}{path}"
+
+
+@app.middleware("http")
+async def ingress_middleware(request: Request, call_next):
+    ingress_path = (request.headers.get("X-Ingress-Path") or "").rstrip("/")
+    request.state.ingress_path = ingress_path
+    if ingress_path:
+        request.scope["root_path"] = ingress_path
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    user = request.headers.get(settings.auth_user_header)
+    request.state.user = user
+    if settings.auth_required and not user and not request.url.path.startswith("/healthz"):
+        return HTMLResponse("Unauthorized", status_code=401)
+    return await call_next(request)
+
+
+@app.on_event("startup")
+def startup():
+    db.init_db()
+    if settings.seed:
+        from . import seed
+        seed.run()
+    start_backup_scheduler()
+
+
+def ctx(request: Request, **kwargs):
+    return {"request": request, "user": getattr(request.state, "user", None), "root_path": ingress_path(request), **kwargs}
+
+
+# ---------- health ----------
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+# ---------- home ----------
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request, q: str = ""):
+    hogs = models.list_hedgehogs(status="in_care", search=q or None)
+    overdue = [h for h in hogs if h.get("weigh_overdue")]
+    return templates.TemplateResponse(request, "home.html", ctx(request, hogs=hogs, q=q, overdue_count=len(overdue)))
+
+
+# ---------- intake ----------
+@app.get("/hogs/new", response_class=HTMLResponse)
+def new_hog_form(request: Request):
+    hutches = models.list_hutches()
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action="/hogs"))
+
+
+@app.post("/hogs")
+async def create_hog(
+    request: Request,
+    name: str = Form(""),
+    intake_date: str = Form(""),
+    found_location: str = Form(""),
+    finder_name: str = Form(""),
+    finder_contact: str = Form(""),
+    reason: str = Form(""),
+    sex: str = Form("unknown"),
+    age_class: str = Form("adult"),
+    intake_weight_g: float = Form(...),
+    hutch_id: Optional[str] = Form(None),
+    photo: Optional[UploadFile] = File(None),
+):
+    hutch_id = int(hutch_id) if hutch_id else None
+    if not intake_date:
+        intake_date = db.today()
+    data = {
+        "name": name or None,
+        "intake_date": intake_date,
+        "found_location": found_location or None,
+        "finder_name": finder_name or None,
+        "finder_contact": finder_contact or None,
+        "reason": reason or None,
+        "sex": sex,
+        "age_class": age_class,
+        "intake_weight_g": intake_weight_g,
+        "hutch_id": hutch_id,
+        "status": "in_care",
+    }
+    photo_path = None
+    hog_id = models.create_hedgehog(data, photo_path=None, by_user=getattr(request.state, "user", None))
+    # tag now available
+    hog = models.get_hedgehog(hog_id)
+    if photo is not None and photo.filename:
+        photo_path = save_photo(photo.file, hog["tag"])
+        models.update_hedgehog(hog_id, {}, photo_path=photo_path)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+# ---------- hog detail ----------
+@app.get("/hogs/{hog_id}", response_class=HTMLResponse)
+def hog_detail(request: Request, hog_id: int):
+    hog = models.get_hedgehog(hog_id)
+    if not hog:
+        raise HTTPException(404)
+    weights = models.list_weights(hog_id)
+    notes = models.list_notes(hog_id)
+    target = models.get_target_weight()
+    overwinter = models.get_overwinter_threshold()
+    hutches = models.list_hutches()
+    return templates.TemplateResponse(request,
+        "hog_detail.html",
+        ctx(request, hog=hog, weights=weights, notes=notes, target=target, overwinter=overwinter, hutches=hutches),
+    )
+
+
+@app.get("/hogs/{hog_id}/edit", response_class=HTMLResponse)
+def edit_hog_form(request: Request, hog_id: int):
+    hog = models.get_hedgehog(hog_id)
+    if not hog:
+        raise HTTPException(404)
+    hutches = models.list_hutches()
+    return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=f"/hogs/{hog_id}"))
+
+
+@app.post("/hogs/{hog_id}")
+async def update_hog(
+    request: Request,
+    hog_id: int,
+    name: str = Form(""),
+    intake_date: str = Form(""),
+    found_location: str = Form(""),
+    finder_name: str = Form(""),
+    finder_contact: str = Form(""),
+    reason: str = Form(""),
+    sex: str = Form("unknown"),
+    age_class: str = Form("adult"),
+    intake_weight_g: float = Form(...),
+    hutch_id: Optional[str] = Form(None),
+    status: str = Form("in_care"),
+    outcome_date: str = Form(""),
+    release_site: str = Form(""),
+    photo: Optional[UploadFile] = File(None),
+):
+    hog = models.get_hedgehog(hog_id)
+    if not hog:
+        raise HTTPException(404)
+    hutch_id = int(hutch_id) if hutch_id else None
+    data = {
+        "name": name or None,
+        "intake_date": intake_date or hog["intake_date"],
+        "found_location": found_location or None,
+        "finder_name": finder_name or None,
+        "finder_contact": finder_contact or None,
+        "reason": reason or None,
+        "sex": sex,
+        "age_class": age_class,
+        "intake_weight_g": intake_weight_g,
+        "hutch_id": hutch_id,
+        "status": status,
+        "outcome_date": outcome_date or None,
+        "release_site": release_site or None,
+    }
+    photo_path = None
+    if photo is not None and photo.filename:
+        photo_path = save_photo(photo.file, hog["tag"])
+    models.update_hedgehog(hog_id, data, photo_path=photo_path)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/hogs/{hog_id}/status")
+def update_status(request: Request, hog_id: int, status: str = Form(...), outcome_date: str = Form(""), release_site: str = Form("")):
+    models.change_status(hog_id, status, outcome_date or None, release_site or None)
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+# ---------- weigh-in ----------
+@app.get("/weigh", response_class=HTMLResponse)
+@app.get("/weight", response_class=HTMLResponse)
+def weigh_form(request: Request, hog_id: Optional[int] = None):
+    hogs = models.list_hedgehogs(status="in_care")
+    selected = None
+    if hog_id:
+        selected = models.get_hedgehog(hog_id)
+    return templates.TemplateResponse(request, "weigh.html", ctx(request, hogs=hogs, selected=selected))
+
+
+@app.post("/weigh")
+@app.post("/weight")
+def weigh_submit(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
+    if not weighed_at:
+        weighed_at = db.today()
+    models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+# ---------- partials for htmx ----------
+@app.post("/partials/weight", response_class=HTMLResponse)
+def partial_weight(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
+    if not weighed_at:
+        weighed_at = db.today()
+    models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
+    hog = models.get_hedgehog(hog_id)
+    weights = models.list_weights(hog_id)
+    return templates.TemplateResponse(request, "partials/weight_list.html", ctx(request, hog=hog, weights=weights))
+
+
+@app.post("/partials/note", response_class=HTMLResponse)
+def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...), text: str = Form(...), noted_at: str = Form("")):
+    models.add_note(hog_id, type, text, noted_at or None, by_user=getattr(request.state, "user", None))
+    notes = models.list_notes(hog_id)
+    return templates.TemplateResponse(request, "partials/notes_list.html", ctx(request, notes=notes))
+
+
+# ---------- hutches ----------
+@app.get("/hutches", response_class=HTMLResponse)
+def hutches_view(request: Request):
+    hutches = models.list_hutches()
+    for h in hutches:
+        h["occupants"] = models.hutch_occupants(h["id"])
+    unhoused = [hog for hog in models.list_hedgehogs(status="in_care") if not hog.get("hutch_id")]
+    return templates.TemplateResponse(request, "hutches.html", ctx(request, hutches=hutches, unhoused=unhoused))
+
+
+@app.get("/hutches/manage", response_class=HTMLResponse)
+def hutches_manage(request: Request):
+    hutches = models.list_hutches()
+    return templates.TemplateResponse(request, "hutches_manage.html", ctx(request, hutches=hutches))
+
+
+@app.post("/hutches")
+def create_hutch(request: Request, label: str = Form(...), notes: str = Form("")):
+    models.create_hutch(label, notes or None)
+    return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
+
+
+@app.post("/hutches/{hutch_id}/delete")
+def delete_hutch(request: Request, hutch_id: int):
+    models.delete_hutch(hutch_id)
+    return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
+
+
+@app.post("/hutches/move")
+def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] = Form(None)): 
+    hutch_id = int(hutch_id) if hutch_id else None
+    models.move_hog(hog_id, hutch_id)
+    return RedirectResponse(url=u(request, "/hutches"), status_code=303)
+
+
+# ---------- archive ----------
+@app.get("/archive", response_class=HTMLResponse)
+def archive(request: Request, q: str = "", year: Optional[int] = None):
+    hogs = models.archive_hogs(search=q or None, year=year)
+    stats = models.season_stats(year) if year else models.season_stats()
+    years = list(range(datetime.date.today().year - 5, datetime.date.today().year + 1))
+    return templates.TemplateResponse(request, "archive.html", ctx(request, hogs=hogs, q=q, year=year, stats=stats, years=years))
+
+
+# ---------- export ----------
+@app.get("/export.csv")
+def export_csv():
+    data = models.export_csv()
+    return StreamingResponse(iter([data]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=hogwatch-export.csv"})
+
+
+# ---------- settings ----------
+@app.get("/settings", response_class=HTMLResponse)
+def settings_form(request: Request):
+    row = None
+    with db.db() as conn:
+        row = db.get_settings_row(conn)
+    return templates.TemplateResponse(request, "settings.html", ctx(request, settings_row=row))
+
+
+@app.post("/settings")
+def settings_update(request: Request, target_release_weight_g: float = Form(...), overwinter_weight_threshold_g: float = Form(...),
+                    weigh_overdue_days: int = Form(...), photo_max_px: int = Form(...), backup_keep: int = Form(...)):
+    db.update_settings_row({
+        "target_release_weight_g": target_release_weight_g,
+        "overwinter_weight_threshold_g": overwinter_weight_threshold_g,
+        "weigh_overdue_days": weigh_overdue_days,
+        "photo_max_px": photo_max_px,
+        "backup_keep": backup_keep,
+    })
+    return RedirectResponse(url=u(request, "/settings"), status_code=303)
+
+
+# ---------- api ----------
+@app.get("/api/hogs/{hog_id}/weights")
+def api_weights(hog_id: int):
+    return JSONResponse(models.list_weights(hog_id))
+
+
+@app.get("/hogs/{hog_id}/weights")
+def hog_weights_alias(hog_id: int):
+    return JSONResponse(models.list_weights(hog_id))

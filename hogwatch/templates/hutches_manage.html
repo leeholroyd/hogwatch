@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Manage hutches — hogwatch{% endblock %}
+{% block content %}
+<h1>Manage hutches</h1>
+<form method="post" action="{{ root_path }}/hutches">
+  <label>Label</label>
+  <input name="label" required>
+  <label>Notes</label>
+  <input name="notes">
+  <button class="btn" type="submit">Add hutch</button>
+</form>
+<table>
+  <thead><tr><th>Label</th><th>Notes</th><th></th></tr></thead>
+  <tbody>
+  {% for h in hutches %}
+  <tr>
+    <td>{{ h.label }}</td>
+    <td>{{ h.notes or '' }}</td>
+    <td>
+      <form method="post" action="{{ root_path }}/hutches/{{ h.id }}/delete" style="display:inline">
+        <button class="btn danger" type="submit">Delete</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<a class="btn secondary" href="{{ root_path }}/hutches">Back</a>
+{% endblock %}

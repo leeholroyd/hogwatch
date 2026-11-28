@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Settings — hogwatch{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+<form method="post" action="{{ root_path }}/settings">
+  <label>Target release weight (g)</label>
+  <input type="number" step="0.1" name="target_release_weight_g" value="{{ settings_row.target_release_weight_g }}">
+  <label>Overwinter weight threshold (g)</label>
+  <input type="number" step="0.1" name="overwinter_weight_threshold_g" value="{{ settings_row.overwinter_weight_threshold_g }}">
+  <label>Weigh overdue days</label>
+  <input type="number" name="weigh_overdue_days" value="{{ settings_row.weigh_overdue_days }}">
+  <label>Photo max px</label>
+  <input type="number" name="photo_max_px" value="{{ settings_row.photo_max_px }}">
+  <label>Backup keep</label>
+  <input type="number" name="backup_keep" value="{{ settings_row.backup_keep }}">
+  <button class="btn" type="submit">Save</button>
+</form>
+{% endblock %}

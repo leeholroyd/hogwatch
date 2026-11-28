@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Archive — hogwatch{% endblock %}
+{% block content %}
+<h1>Archive</h1>
+<form method="get" action="{{ root_path }}/archive">
+  <input name="q" value="{{ q }}" placeholder="Search name/tag">
+  <select name="year">
+    {% for y in years %}
+    <option value="{{ y }}" {% if year==y %}selected{% endif %}>{{ y }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">Filter</button>
+</form>
+<div class="card">
+  <h3>Season stats ({{ stats.year }})</h3>
+  <div>Admissions: {{ stats.admissions }} · Released: {{ stats.released }} · Transferred: {{ stats.transferred }} · Died: {{ stats.died }}</div>
+  <div>Release rate: {{ stats.release_rate }}% · Avg stay: {{ stats.avg_stay_days }} days</div>
+</div>
+{% for hog in hogs %}
+<div class="card">
+  <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
+  <div>Status: {{ hog.status }} · Outcome: {{ hog.outcome_date }} · {{ hog.release_site or '' }}</div>
+  <div>Intake: {{ hog.intake_date }} · Latest weight: {{ hog.latest_weight or '—' }}g</div>
+</div>
+{% else %}
+<div class="card">No archived hogs.</div>
+{% endfor %}
+<div style="margin-top:12px;"><a class="btn" href="{{ root_path }}/export.csv">Export CSV</a></div>
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Home — hogwatch{% endblock %}
+{% block content %}
+<form method="get" action="{{ root_path }}/" style="margin-bottom:12px;">
+  <input name="q" value="{{ q }}" placeholder="Search name/tag/location">
+</form>
+{% if overdue_count %}
+<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in {{ weigh_overdue_days if weigh_overdue_days is defined else 2 }} days</div>
+{% endif %}
+{% for hog in hogs %}
+<div class="card">
+  <h2><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a> <small>({{ hog.tag }})</small></h2>
+  <div>Hutch: {{ hog.hutch_label or '—' }} · Day {{ hog.days_in_care }}</div>
+  <div>Latest weight: {{ hog.latest_weight or '—' }}g
+    {% if hog.weight_change is not none %}
+      <span class="weight-change {{ 'pos' if hog.weight_change>=0 else 'neg' }}">
+        ({{ '+' if hog.weight_change>=0 else '' }}{{ hog.weight_change }}g)
+      </span>
+    {% endif %}
+  </div>
+  {% if hog.weigh_overdue %}<div class="flag">Not weighed recently</div>{% endif %}
+  <div style="margin-top:8px;">
+    <a class="btn" href="{{ root_path }}/weigh?hog_id={{ hog.id }}">Weigh</a>
+    <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}">Detail</a>
+  </div>
+</div>
+{% else %}
+<div class="card">No hogs in care.</div>
+{% endfor %}
+{% endblock %}

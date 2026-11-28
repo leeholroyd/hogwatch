@@ -1,0 +1,154 @@
+import os
+import sqlite3
+import datetime
+from contextlib import contextmanager
+
+from .settings import settings
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS hutches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL UNIQUE,
+    notes TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hedgehogs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tag TEXT NOT NULL UNIQUE,
+    name TEXT,
+    intake_date TEXT NOT NULL,
+    found_location TEXT,
+    finder_name TEXT,
+    finder_contact TEXT,
+    reason TEXT,
+    sex TEXT NOT NULL DEFAULT 'unknown',
+    age_class TEXT NOT NULL DEFAULT 'adult',
+    intake_weight_g REAL NOT NULL,
+    hutch_id INTEGER REFERENCES hutches(id),
+    status TEXT NOT NULL DEFAULT 'in_care',
+    outcome_date TEXT,
+    release_site TEXT,
+    photo_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weight_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    weighed_at TEXT NOT NULL,
+    grams REAL NOT NULL,
+    note TEXT,
+    by_user TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS care_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    noted_at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    by_user TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    target_release_weight_g REAL NOT NULL,
+    overwinter_weight_threshold_g REAL NOT NULL,
+    weigh_overdue_days INTEGER NOT NULL,
+    photo_max_px INTEGER NOT NULL,
+    backup_keep INTEGER NOT NULL
+);
+"""
+
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_hedgehogs_status ON hedgehogs(status);
+CREATE INDEX IF NOT EXISTS idx_hedgehogs_hutch ON hedgehogs(hutch_id);
+CREATE INDEX IF NOT EXISTS idx_hedgehogs_intake ON hedgehogs(intake_date);
+CREATE INDEX IF NOT EXISTS idx_weights_hog ON weight_entries(hedgehog_id, weighed_at);
+CREATE INDEX IF NOT EXISTS idx_notes_hog ON care_notes(hedgehog_id, noted_at);
+"""
+
+
+def now_iso() -> str:
+    return datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def today() -> str:
+    return datetime.date.today().isoformat()
+
+
+def get_conn() -> sqlite3.Connection:
+    os.makedirs(settings.data_dir, exist_ok=True)
+    conn = sqlite3.connect(settings.db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+@contextmanager
+def db():
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    os.makedirs(settings.data_dir, exist_ok=True)
+    os.makedirs(settings.photos_dir, exist_ok=True)
+    os.makedirs(settings.backups_dir, exist_ok=True)
+    with db() as conn:
+        conn.executescript(SCHEMA)
+        conn.executescript(INDEXES)
+        row = conn.execute("SELECT COUNT(*) AS c FROM settings").fetchone()
+        if row["c"] == 0:
+            conn.execute(
+                """INSERT INTO settings (id, target_release_weight_g, overwinter_weight_threshold_g,
+                   weigh_overdue_days, photo_max_px, backup_keep)
+                   VALUES (1, ?, ?, ?, ?, ?)""",
+                (
+                    settings.target_release_weight_g,
+                    settings.overwinter_weight_threshold_g,
+                    settings.weigh_overdue_days,
+                    settings.photo_max_px,
+                    settings.backup_keep,
+                ),
+            )
+
+
+def get_settings_row(conn=None):
+    if conn is None:
+        with db() as c:
+            return c.execute("SELECT * FROM settings WHERE id=1").fetchone()
+    return conn.execute("SELECT * FROM settings WHERE id=1").fetchone()
+
+
+def update_settings_row(data: dict) -> None:
+    with db() as conn:
+        conn.execute(
+            """UPDATE settings SET target_release_weight_g=?, overwinter_weight_threshold_g=?,
+               weigh_overdue_days=?, photo_max_px=?, backup_keep=? WHERE id=1""",
+            (
+                data["target_release_weight_g"],
+                data["overwinter_weight_threshold_g"],
+                data["weigh_overdue_days"],
+                data["photo_max_px"],
+                data["backup_keep"],
+            ),
+        )
+        # also push to runtime settings
+        settings.target_release_weight_g = float(data["target_release_weight_g"])
+        settings.overwinter_weight_threshold_g = float(data["overwinter_weight_threshold_g"])
+        settings.weigh_overdue_days = int(data["weigh_overdue_days"])
+        settings.photo_max_px = int(data["photo_max_px"])
+        settings.backup_keep = int(data["backup_keep"])

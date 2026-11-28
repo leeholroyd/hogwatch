@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Weigh — hogwatch{% endblock %}
+{% block content %}
+<h1>Quick weigh-in</h1>
+<form method="post" action="{{ root_path }}/weigh">
+  <label>Hog</label>
+  <select name="hog_id" required>
+    {% for h in hogs %}
+    <option value="{{ h.id }}" {% if selected and selected.id==h.id %}selected{% endif %}>{{ h.tag }} — {{ h.name or '' }}</option>
+    {% endfor %}
+  </select>
+  <label>Grams</label>
+  <input type="number" step="0.1" name="grams" required autofocus>
+  <label>Date (optional)</label>
+  <input type="date" name="weighed_at">
+  <label>Note</label>
+  <input name="note">
+  <button class="btn" type="submit">Save</button>
+</form>
+{% endblock %}

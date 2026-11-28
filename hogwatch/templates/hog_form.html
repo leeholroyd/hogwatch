@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Intake — hogwatch{% endblock %}
+{% block content %}
+<h1>{% if hog %}Edit {{ hog.tag }}{% else %}New intake{% endif %}</h1>
+<form method="post" action="{{ action }}" enctype="multipart/form-data">
+  <label>Name (optional)</label>
+  <input name="name" value="{{ hog.name if hog else '' }}">
+  <label>Intake date</label>
+  <input type="date" name="intake_date" value="{{ hog.intake_date if hog else '' }}" required>
+  <label>Found location</label>
+  <input name="found_location" value="{{ hog.found_location if hog else '' }}">
+  <label>Finder name</label>
+  <input name="finder_name" value="{{ hog.finder_name if hog else '' }}">
+  <label>Finder contact</label>
+  <input name="finder_contact" value="{{ hog.finder_contact if hog else '' }}">
+  <label>Reason for admission</label>
+  <input name="reason" value="{{ hog.reason if hog else '' }}">
+  <label>Sex</label>
+  <select name="sex">
+    {% for s in ['unknown','male','female'] %}
+    <option value="{{ s }}" {% if (hog and hog.sex==s) or (not hog and s=='unknown') %}selected{% endif %}>{{ s }}</option>
+    {% endfor %}
+  </select>
+  <label>Age class</label>
+  <select name="age_class">
+    {% for a in ['hoglet','juvenile','adult'] %}
+    <option value="{{ a }}" {% if (hog and hog.age_class==a) or (not hog and a=='adult') %}selected{% endif %}>{{ a }}</option>
+    {% endfor %}
+  </select>
+  <label>Intake weight (g)</label>
+  <input type="number" step="0.1" name="intake_weight_g" value="{{ hog.intake_weight_g if hog else '' }}" required>
+  <label>Hutch</label>
+  <select name="hutch_id">
+    <option value="">— none —</option>
+    {% for h in hutches %}
+    <option value="{{ h.id }}" {% if hog and hog.hutch_id==h.id %}selected{% endif %}>{{ h.label }}</option>
+    {% endfor %}
+  </select>
+  {% if hog %}
+  <label>Status</label>
+  <select name="status">
+    {% for s in ['in_care','released','transferred','died'] %}
+    <option value="{{ s }}" {% if hog.status==s %}selected{% endif %}>{{ s }}</option>
+    {% endfor %}
+  </select>
+  <label>Outcome date</label>
+  <input type="date" name="outcome_date" value="{{ hog.outcome_date or '' }}">
+  <label>Release site</label>
+  <input name="release_site" value="{{ hog.release_site or '' }}">
+  {% endif %}
+  <label>Photo (optional)</label>
+  <input type="file" name="photo" accept="image/*">
+  <button class="btn" type="submit">Save</button>
+  <a class="btn secondary" href="{% if hog %}/hogs/{{ hog.id }}{% else %}/{% endif %}">Cancel</a>
+</form>
+{% endblock %}

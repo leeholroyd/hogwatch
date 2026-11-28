@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Hutches — hogwatch{% endblock %}
+{% block content %}
+<h1>Hutches</h1>
+<div class="grid">
+{% for h in hutches %}
+  <div class="card">
+    <h2>{{ h.label }}</h2>
+    <div>{{ h.notes or '' }}</div>
+    {% for o in h.occupants %}
+      <div>{{ o.tag }} {{ o.name or '' }} ({{ o.latest_weight or '?' }}g)</div>
+    {% else %}
+      <div><em>empty</em></div>
+    {% endfor %}
+  </div>
+{% endfor %}
+</div>
+<h2>Move hog</h2>
+<form method="post" action="{{ root_path }}/hutches/move">
+  <label>Hog</label>
+  <select name="hog_id">
+    {% for h in unhoused + (hutches|sum(attribute='occupants', start=[])) %}
+    <option value="{{ h.id }}">{{ h.tag }} {{ h.name or '' }}</option>
+    {% endfor %}
+  </select>
+  <label>To hutch</label>
+  <select name="hutch_id">
+    <option value="">— unhoused —</option>
+    {% for h in hutches %}
+    <option value="{{ h.id }}">{{ h.label }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">Move</button>
+</form>
+<div style="margin-top:12px;"><a class="btn secondary" href="{{ root_path }}/hutches/manage">Manage hutches</a></div>
+{% endblock %}

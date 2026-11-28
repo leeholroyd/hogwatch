@@ -1,0 +1,21 @@
+services:
+  hogwatch:
+    build: .
+    container_name: hogwatch
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      AUTH_USER_HEADER: X-Forwarded-User
+      AUTH_REQUIRED: "false"
+      TARGET_RELEASE_WEIGHT_G: "1000"
+      OVERWINTER_WEIGHT_THRESHOLD_G: "1200"
+      WEIGH_OVERDUE_DAYS: "2"
+      BACKUP_KEEP: "14"
+      SEED: "false"
+    volumes:
+      - hogwatch_data:/data
+    ports:
+      - "8000:8000"
+
+volumes:
+  hogwatch_data:

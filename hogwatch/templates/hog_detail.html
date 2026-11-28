@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ hog.tag }} — hogwatch{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
+  <div>Status: {{ hog.status }} · Hutch: {{ hog.hutch_label or '—' }} · Day {{ hog.days_in_care if hog.status=='in_care' else '' }}</div>
+  {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" style="max-width:100%;border-radius:8px;margin:8px 0">{% endif %}
+  <div>Intake: {{ hog.intake_date }} · Intake weight: {{ hog.intake_weight_g }}g</div>
+  {% if hog.status != 'in_care' %}
+    <div>Outcome: {{ hog.status }} on {{ hog.outcome_date }} {% if hog.release_site %}at {{ hog.release_site }}{% endif %}</div>
+  {% endif %}
+  <div style="margin-top:8px;">
+    <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}/edit">Edit</a>
+    {% if hog.status=='in_care' %}
+    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
+      <input type="hidden" name="status" value="released">
+      <button class="btn" type="submit">Mark released</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h3>Weight chart</h3>
+  {% if weights %}
+  {% set vals = [] %}{% for w in weights %}{% set _ = vals.append(w.grams) %}{% endfor %}
+  {% set minv = vals|min %}{% set maxv = vals|max %}
+  {% if minv == maxv %}{% set minv = minv - 1 %}{% set maxv = maxv + 1 %}{% endif %}
+  {% set target = target %}
+  {% set tmin = minv if minv < target else target %}
+  {% set tmax = maxv if maxv > target else target %}
+  {% if tmin == tmax %}{% set tmin = tmin-1 %}{% set tmax = tmax+1 %}{% endif %}
+  {% set points = [] %}
+  {% for w in weights %}
+    {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
+    {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
+    {% set _ = points.append('%.1f,%.1f'|format(x,y)) %}
+  {% endfor %}
+  <svg class="chart" viewBox="0 0 300 160" xmlns="http://www.w3.org/2000/svg">
+    <line x1="10" y1="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" stroke="#2e7d32" stroke-dasharray="4" />
+    <text x="292" y="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#2e7d32">target</text>
+    <polyline fill="none" stroke="#1976d2" stroke-width="2" points="{{ points|join(' ') }}" />
+    {% for w in weights %}
+      {% set x = 10 + loop.index0 * (280 / ((weights|length - 1) if weights|length > 1 else 1)) %}
+      {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
+      <circle cx="{{ x }}" cy="{{ y }}" r="3" fill="#1976d2" />
+    {% endfor %}
+  </svg>
+  <div>Target release weight: {{ target }}g · Overwinter threshold: {{ overwinter }}g</div>
+  {% else %}
+  <div>No weights yet.</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Quick weigh</h3>
+  <form method="post" action="{{ root_path }}/partials/weight" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-list" hx-swap="innerHTML">
+    <input type="hidden" name="hog_id" value="{{ hog.id }}">
+    <label>Grams</label>
+    <input type="number" step="0.1" name="grams" required>
+    <label>Date</label>
+    <input type="date" name="weighed_at" value="">
+    <label>Note</label>
+    <input name="note">
+    <button class="btn" type="submit">Save weight</button>
+  </form>
+</div>
+
+<div class="card" id="weight-list">
+  {% include "partials/weight_list.html" %}
+</div>
+
+<div class="card">
+  <h3>Care notes</h3>
+  <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML">
+    <input type="hidden" name="hog_id" value="{{ hog.id }}">
+    <label>Type</label>
+    <select name="type">
+      {% for t in ['feeding','treatment','observation','cleaning'] %}
+      <option value="{{ t }}">{{ t }}</option>
+      {% endfor %}
+    </select>
+    <label>Note</label>
+    <textarea name="text" required></textarea>
+    <label>When (optional ISO)</label>
+    <input name="noted_at">
+    <button class="btn" type="submit">Add note</button>
+  </form>
+  <div id="notes-list">{% include "partials/notes_list.html" %}</div>
+</div>
+{% endblock %}
