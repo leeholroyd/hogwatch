@@ -25,6 +25,7 @@ TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 RELEASED_PAGE = 30
 ARCHIVE_PAGE = 50
+LOCATION_COOKIE = "hogwatch_location"
 
 logger = logging.getLogger("hogwatch")
 
@@ -122,7 +123,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.1.18", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.2.0", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -140,6 +141,70 @@ def _date_ordinal(value):
         return 0
 
 templates.env.filters["ordinal"] = _date_ordinal
+
+
+def _grams(value):
+    """431.0 -> '431g', 431.5 -> '431.5g', None -> '—'."""
+    if value is None:
+        return "—"
+    try:
+        v = round(float(value), 1)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{v:.0f}g" if v == int(v) else f"{v:.1f}g"
+
+templates.env.filters["grams"] = _grams
+
+
+def _parse_day(value):
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _day(value):
+    """'2026-10-18' -> '18 Oct' this year, '18 Oct 2025' otherwise. Unparseable values pass through."""
+    d = _parse_day(value)
+    if d is None:
+        return value or "—"
+    fmt = f"{d.day} {d:%b}"
+    return fmt if d.year == datetime.date.today().year else f"{fmt} {d.year}"
+
+
+def _when(value):
+    """Timestamp -> '18 Oct 09:00'. Stored UTC ('...Z') values are shown in the server's local time;
+    times typed into the form (no zone) are shown as entered. A bare date shows as a day."""
+    if not value:
+        return "—"
+    text = str(value)
+    if len(text) <= 10:
+        return _day(text)
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return f"{_day(dt.date().isoformat())} {dt:%H:%M}"
+
+
+def _ago(value):
+    """Days since a date: 'today', 'yesterday', '3 days ago'."""
+    d = _parse_day(value)
+    if d is None:
+        return "never"
+    n = (datetime.date.today() - d).days
+    if n <= 0:
+        return "today"
+    if n == 1:
+        return "yesterday"
+    return f"{n} days ago"
+
+
+templates.env.filters["day"] = _day
+templates.env.filters["when"] = _when
+templates.env.filters["ago"] = _ago
 
 
 @app.exception_handler(ValueError)
@@ -274,8 +339,79 @@ def u(request: Request, path: str) -> str:
     return f"{base}{path}"
 
 
+def _user(request: Request):
+    return getattr(request.state, "user", None)
+
+
+# ---------- current location ----------
+# Each browser picks the location it is working at (cookie). It is a convenience for scoping lists and
+# preventing accidental edits of another location's hogs - not access control: anyone can switch.
+def all_locations(request: Request) -> list:
+    locs = getattr(request.state, "locations", None)
+    if locs is None:
+        locs = models.list_locations()
+        request.state.locations = locs
+    return locs
+
+
+def current_location(request: Request) -> dict:
+    locs = all_locations(request)
+    raw = request.cookies.get(LOCATION_COOKIE, "")
+    if raw.isdigit():
+        for loc in locs:
+            if loc["id"] == int(raw):
+                return loc
+    return locs[0]
+
+
+def current_location_id(request: Request) -> int:
+    return current_location(request)["id"]
+
+
+def _location_name(request: Request, location_id) -> str:
+    for loc in all_locations(request):
+        if loc["id"] == location_id:
+            return loc["name"]
+    return "another location"
+
+
+def require_here(request: Request, hog):
+    """A hog's record can only be changed from the location that currently holds it."""
+    if not hog:
+        raise HTTPException(status_code=404, detail="Hog not found")
+    if hog.get("location_id") != current_location_id(request):
+        where = _location_name(request, hog.get("location_id"))
+        raise HTTPException(status_code=403, detail=f"{hog.get('tag')} is at {where}. Switch to {where} to change it.")
+    return hog
+
+
+def _require_hutch_here(request: Request, hutch_id):
+    if hutch_id is None:
+        return
+    hutch = models.get_hutch(hutch_id)
+    if hutch is None:
+        raise HTTPException(status_code=400, detail="Hutch does not exist")
+    if hutch.get("location_id") != current_location_id(request):
+        raise HTTPException(status_code=400, detail="That hutch belongs to another location")
+
+
+def _block_outcome_while_in_transit(hog_id: int, new_status: str):
+    if new_status != "in_care" and models.has_pending_transfer(hog_id):
+        raise HTTPException(status_code=400, detail="This hog has a transfer pending - cancel it before recording an outcome")
+
+
+def _safe_next(path: str) -> str:
+    """An in-app path to return to after switching location; anything odd falls back to home."""
+    if not path or not path.startswith("/") or path.startswith("//") or "\\" in path or any(ord(c) < 32 for c in path):
+        return "/"
+    if urlsplit(path).scheme or urlsplit(path).netloc or ".." in path.split("/"):
+        return "/"
+    return path
+
+
 def ctx(request: Request, **kwargs):
-    return {"request": request, "user": getattr(request.state, "user", None), "root_path": ingress_path(request), "today": db.today(), **kwargs}
+    return {"request": request, "user": _user(request), "root_path": ingress_path(request), "today": db.today(),
+            "locations": all_locations(request), "current_location": current_location(request), **kwargs}
 
 
 # ---------- health ----------
@@ -293,21 +429,24 @@ def healthz():
 
 # ---------- home ----------
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, q: str = "", all_released: int = 0):
-    hogs = models.list_hedgehogs(status="in_care", search=q or None)
+def home(request: Request, q: str = "", all_released: int = 0, overdue: int = 0):
     limit = None if all_released else RELEASED_PAGE
-    released = models.list_hedgehogs(status="released", search=q or None, limit=limit)
-    released_total = models.count_hedgehogs(status="released", search=q or None) if limit else len(released)
-    overdue = [h for h in hogs if h.get("weigh_overdue")]
+    data = models.home_lists(current_location_id(request), search=q or None, released_limit=limit)
+    # overdue first, otherwise newest intake first (sort is stable)
+    data["hogs"].sort(key=lambda h: not h.get("weigh_overdue"))
+    overdue_count = sum(1 for h in data["hogs"] if h.get("weigh_overdue"))
+    in_care_total = len(data["hogs"])
+    if overdue:
+        data["hogs"] = [h for h in data["hogs"] if h.get("weigh_overdue")]
     return templates.TemplateResponse(request, "home.html", ctx(
-        request, hogs=hogs, released=released, released_total=released_total, q=q,
-        overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue()))
+        request, q=q, overdue_count=overdue_count, overdue_only=bool(overdue), in_care_total=in_care_total,
+        weigh_overdue_days=models.settings_weigh_overdue(), **data))
 
 
 # ---------- intake ----------
 @app.get("/hogs/new", response_class=HTMLResponse)
 def new_hog_form(request: Request):
-    hutches = models.list_hutches()
+    hutches = models.list_hutches(current_location_id(request))
     return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=None, hutches=hutches, action="/hogs"))
 
 
@@ -327,8 +466,7 @@ def create_hog(
     photo: Optional[UploadFile] = File(None),
 ):
     hutch_id = int(hutch_id) if hutch_id else None
-    if hutch_id is not None and models.get_hutch(hutch_id) is None:
-        raise HTTPException(status_code=400, detail="Hutch does not exist")
+    _require_hutch_here(request, hutch_id)
     if not intake_date:
         intake_date = db.today()
     try:
@@ -351,6 +489,7 @@ def create_hog(
         "intake_weight_g": intake_weight_g,
         "hutch_id": hutch_id,
         "status": "in_care",
+        "location_id": current_location_id(request),
     }
     photo_path = None
     if photo is not None and photo.filename:
@@ -395,27 +534,41 @@ def hog_detail(request: Request, hog_id: int):
     weights = models.list_weights(hog_id)
     notes = models.list_notes(hog_id)
     photos = models.list_photos(hog_id)
+    transfers = models.list_hog_transfers(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
+    here = current_location_id(request)
+    editable = hog["location_id"] == here
+    pending = next((t for t in transfers if t["status"] == "pending"), None)
     events = []
-    events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({hog['intake_weight_g']}g)"})
+    events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({_grams(hog['intake_weight_g'])})"})
     for ph in photos:
         events.append({"date": ph["taken_at"], "type": "photo", "text": "Photo added", "path": ph["path"]})
+    for t in transfers:
+        if t["status"] == "accepted":
+            events.append({"date": t["resolved_at"][:10], "type": "transferred",
+                           "text": f"Moved from {t['from_name']} to {t['to_name']}"})
+        elif t["status"] == "cancelled":
+            events.append({"date": t["resolved_at"][:10], "type": "transfer",
+                           "text": f"Transfer from {t['from_name']} to {t['to_name']} cancelled"})
+        else:
+            events.append({"date": t["requested_at"][:10], "type": "transfer",
+                           "text": f"Transfer to {t['to_name']} requested"})
     if hog["status"] in ("released", "archived", "transferred", "died") and hog.get("outcome_date"):
         events.append({"date": hog["outcome_date"], "type": hog["status"], "text": hog["status"].replace("_", " ").title()})
     events.sort(key=lambda e: e["date"], reverse=True)
     return templates.TemplateResponse(request,
         "hog_detail.html",
-        ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target, overwinter=overwinter),
+        ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target,
+            overwinter=overwinter, editable=editable, pending=pending, transfers=transfers,
+            can_receive=bool(pending and pending["to_location_id"] == here)),
     )
 
 
 @app.get("/hogs/{hog_id}/edit", response_class=HTMLResponse)
 def edit_hog_form(request: Request, hog_id: int):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog:
-        raise HTTPException(404)
-    hutches = models.list_hutches()
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
+    hutches = models.list_hutches(hog["location_id"])
     return templates.TemplateResponse(request, "hog_form.html", ctx(request, hog=hog, hutches=hutches, action=f"/hogs/{hog_id}"))
 
 
@@ -438,12 +591,10 @@ def update_hog(
     release_site: str = Form(""),
     photo: Optional[UploadFile] = File(None),
 ):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog:
-        raise HTTPException(404)
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
     hutch_id = int(hutch_id) if hutch_id else None
-    if hutch_id is not None and models.get_hutch(hutch_id) is None:
-        raise HTTPException(status_code=400, detail="Hutch does not exist")
+    _require_hutch_here(request, hutch_id)
+    _block_outcome_while_in_transit(hog_id, status)
     if intake_date:
         try:
             datetime.date.fromisoformat(intake_date)
@@ -489,9 +640,7 @@ def update_hog(
 
 @app.post("/hogs/{hog_id}/photos")
 def add_photo(request: Request, hog_id: int, photo: UploadFile = File(...), taken_at: str = Form(""), note: str = Form("")):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog:
-        raise HTTPException(404)
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
     if not taken_at:
         taken_at = db.today()
     try:
@@ -516,6 +665,7 @@ def delete_photo_submit(request: Request, photo_id: int):
     if not row:
         raise HTTPException(404)
     hog_id = row["hedgehog_id"]
+    require_here(request, models.get_hedgehog_row(hog_id))
     models.delete_photo(photo_id)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
@@ -529,6 +679,7 @@ def set_profile_photo(request: Request, photo_id: int):
         raise HTTPException(404)
     hog_id = row["hedgehog_id"]
     path = row["path"]
+    require_here(request, models.get_hedgehog_row(hog_id))
     models.update_hedgehog(hog_id, {}, photo_path=path)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
@@ -540,13 +691,15 @@ def update_status(request: Request, hog_id: int, status: str = Form(...), outcom
             datetime.date.fromisoformat(outcome_date)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid outcome date")
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
+    _block_outcome_while_in_transit(hog_id, status)
     models.change_status(hog_id, status, outcome_date or None, release_site or None)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 @app.post("/hogs/{hog_id}/archive")
 def archive_hog(request: Request, hog_id: int):
-    hog = models.get_hedgehog_row(hog_id)
-    if not hog or hog.get("status") != "released":
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
+    if hog.get("status") != "released":
         raise HTTPException(status_code=400, detail="Only released hogs can be archived")
     outcome = hog.get("outcome_date")
     models.change_status(hog_id, "archived", outcome_date=outcome or db.today())
@@ -554,11 +707,10 @@ def archive_hog(request: Request, hog_id: int):
 
 
 # ---------- weigh-in ----------
-def _require_weighable(hog):
+def _require_weighable(request: Request, hog):
     """Weights can be recorded for any hog (including released ones, e.g. post-release or after a
     return to care) except one that has died."""
-    if not hog:
-        raise HTTPException(status_code=404, detail="Hog not found")
+    require_here(request, hog)
     if hog.get("status") == "died":
         raise HTTPException(status_code=400, detail="Can't add a weight to a hog that has died")
     return hog
@@ -567,11 +719,12 @@ def _require_weighable(hog):
 @app.get("/weigh", response_class=HTMLResponse)
 @app.get("/weight", response_class=HTMLResponse)
 def weigh_form(request: Request, hog_id: Optional[int] = None):
-    hogs = models.list_in_care_brief()
+    here = current_location_id(request)
+    hogs = models.list_in_care_brief(here)
     selected = None
     if hog_id:
         cand = models.get_hedgehog_row(hog_id)
-        if cand and cand.get("status") != "died":
+        if cand and cand.get("status") != "died" and cand.get("location_id") == here:
             selected = cand
             if not any(h["id"] == cand["id"] for h in hogs):
                 hogs = [{"id": cand["id"], "tag": cand["tag"], "name": cand["name"], "status": cand["status"]}] + hogs
@@ -581,7 +734,7 @@ def weigh_form(request: Request, hog_id: Optional[int] = None):
 @app.post("/weigh")
 @app.post("/weight")
 def weigh_submit(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    _require_weighable(models.get_hedgehog_row(hog_id))
+    _require_weighable(request, models.get_hedgehog_row(hog_id))
     if not weighed_at:
         weighed_at = db.today()
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
@@ -594,7 +747,7 @@ def edit_weight_form(request: Request, weight_id: int):
     w = models.get_weight(weight_id)
     if not w:
         raise HTTPException(404)
-    hog = models.get_hedgehog_row(w["hedgehog_id"])
+    hog = require_here(request, models.get_hedgehog_row(w["hedgehog_id"]))
     return templates.TemplateResponse(request, "weight_edit.html", ctx(request, weight=w, hog=hog))
 
 
@@ -603,6 +756,7 @@ def edit_weight_submit(request: Request, weight_id: int, grams: float = Form(...
     w = models.get_weight(weight_id)
     if not w:
         raise HTTPException(404)
+    require_here(request, models.get_hedgehog_row(w["hedgehog_id"]))
     models.update_weight(weight_id, grams, weighed_at or None, note)
     return RedirectResponse(url=u(request, f"/hogs/{w['hedgehog_id']}"), status_code=303)
 
@@ -613,20 +767,21 @@ def delete_weight_submit(request: Request, weight_id: int):
     if not w:
         raise HTTPException(404)
     hog_id = w["hedgehog_id"]
+    require_here(request, models.get_hedgehog_row(hog_id))
     models.delete_weight(weight_id)
     return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
 
 
 @app.post("/partials/weight", response_class=HTMLResponse)
 def partial_weight(request: Request, hog_id: int = Form(...), grams: float = Form(...), weighed_at: str = Form(""), note: str = Form("")):
-    _require_weighable(models.get_hedgehog_row(hog_id))
+    _require_weighable(request, models.get_hedgehog_row(hog_id))
     if not weighed_at:
         weighed_at = db.today()
     models.add_weight(hog_id, grams, weighed_at, note or None, by_user=getattr(request.state, "user", None))
     weights = models.list_weights(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
-    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter))
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter, editable=True))
 
 
 @app.post("/partials/weights/{weight_id}/delete", response_class=HTMLResponse)
@@ -635,11 +790,12 @@ def partial_delete_weight(request: Request, weight_id: int):
     if not w:
         raise HTTPException(404)
     hog_id = w["hedgehog_id"]
+    require_here(request, models.get_hedgehog_row(hog_id))
     models.delete_weight(weight_id)
     weights = models.list_weights(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
-    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter))
+    return templates.TemplateResponse(request, "partials/weight_section.html", ctx(request, weights=weights, target=target, overwinter=overwinter, editable=True))
 
 
 @app.post("/partials/note", response_class=HTMLResponse)
@@ -649,6 +805,7 @@ def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...
             datetime.datetime.fromisoformat(noted_at)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid note timestamp")
+    require_here(request, models.get_hedgehog_row(hog_id))
     if "HX-Request" not in request.headers:
         models.add_note(hog_id, type, text, noted_at or None, by_user=getattr(request.state, "user", None))
         return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
@@ -660,8 +817,9 @@ def partial_note(request: Request, hog_id: int = Form(...), type: str = Form(...
 # ---------- hutches ----------
 @app.get("/hutches", response_class=HTMLResponse)
 def hutches_view(request: Request):
-    hutches = models.list_hutches()
-    in_care = models.list_hedgehogs(status="in_care")  # one query for every hutch
+    here = current_location_id(request)
+    hutches = models.list_hutches(here)
+    in_care = models.list_hedgehogs(status="in_care", location_id=here)  # one query for every hutch
     by_hutch = {h["id"]: [] for h in hutches}
     unhoused = []
     for hog in sorted(in_care, key=lambda x: x["tag"]):
@@ -673,14 +831,14 @@ def hutches_view(request: Request):
 
 @app.get("/hutches/manage", response_class=HTMLResponse)
 def hutches_manage(request: Request):
-    hutches = models.list_hutches()
+    hutches = models.list_hutches(current_location_id(request))
     return templates.TemplateResponse(request, "hutches_manage.html", ctx(request, hutches=hutches))
 
 
 @app.post("/hutches")
 def create_hutch(request: Request, label: str = Form(...), notes: str = Form("")):
     try:
-        models.create_hutch(label, notes or None)
+        models.create_hutch(label, notes or None, location_id=current_location_id(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
@@ -688,6 +846,7 @@ def create_hutch(request: Request, label: str = Form(...), notes: str = Form("")
 
 @app.post("/hutches/{hutch_id}/delete")
 def delete_hutch(request: Request, hutch_id: int):
+    _require_hutch_here(request, hutch_id)
     models.delete_hutch(hutch_id)
     return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
 
@@ -698,15 +857,15 @@ def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] 
         hutch_id = int(hutch_id) if hutch_id else None
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid hutch")
-    if hutch_id is not None and models.get_hutch(hutch_id) is None:
-        raise HTTPException(status_code=400, detail="Hutch does not exist")
+    _require_hutch_here(request, hutch_id)
+    require_here(request, models.get_hedgehog_row(hog_id))
     models.move_hog(hog_id, hutch_id)
     return RedirectResponse(url=u(request, "/hutches"), status_code=303)
 
 
 # ---------- archive ----------
 @app.get("/archive", response_class=HTMLResponse)
-def archive(request: Request, q: str = "", year: Optional[str] = None, page: int = 1):
+def archive(request: Request, q: str = "", year: Optional[str] = None, page: int = 1, all_locations: int = 0):
     current_year = datetime.date.today().year
     if year is None:
         year_int, show_all = current_year, False
@@ -718,15 +877,16 @@ def archive(request: Request, q: str = "", year: Optional[str] = None, page: int
         except ValueError:
             year_int, show_all = current_year, False
     page = max(1, page)
-    total = models.count_archive(search=q or None, year=year_int)
+    loc = None if all_locations else current_location_id(request)
+    total = models.count_archive(search=q or None, year=year_int, location_id=loc)
     pages = max(1, math.ceil(total / ARCHIVE_PAGE))
     page = min(page, pages)
-    hogs = models.archive_hogs(search=q or None, year=year_int, limit=ARCHIVE_PAGE, offset=(page - 1) * ARCHIVE_PAGE)
-    stats = models.season_stats(year_int) if year_int else None
+    hogs = models.archive_hogs(search=q or None, year=year_int, limit=ARCHIVE_PAGE, offset=(page - 1) * ARCHIVE_PAGE, location_id=loc)
+    stats = models.season_stats(year_int, location_id=loc) if year_int else None
     years = models.archive_years()
     return templates.TemplateResponse(request, "archive.html", ctx(
         request, hogs=hogs, q=q, year=year_int, show_all=show_all, stats=stats, years=years,
-        current_year=current_year, page=page, pages=pages, total=total))
+        current_year=current_year, page=page, pages=pages, total=total, all_locations=1 if all_locations else 0))
 
 
 # ---------- export ----------
@@ -765,6 +925,93 @@ def settings_update(request: Request, target_release_weight_g: float = Form(...)
         "backup_keep": backup_keep,
     })
     return RedirectResponse(url=u(request, "/settings"), status_code=303)
+
+
+# ---------- locations ----------
+@app.post("/location")
+def switch_location(request: Request, location_id: int = Form(...), next: str = Form("/")):
+    if not any(loc["id"] == location_id for loc in all_locations(request)):
+        raise HTTPException(status_code=400, detail="Unknown location")
+    resp = RedirectResponse(url=u(request, _safe_next(next)), status_code=303)
+    resp.set_cookie(LOCATION_COOKIE, str(location_id), max_age=400 * 24 * 3600, httponly=True, samesite="lax", path="/")
+    return resp
+
+
+@app.get("/locations", response_class=HTMLResponse)
+def locations_page(request: Request):
+    return templates.TemplateResponse(request, "locations.html", ctx(request, rows=models.list_locations_with_counts()))
+
+
+@app.post("/locations")
+def create_location(request: Request, name: str = Form(...), notes: str = Form("")):
+    try:
+        models.create_location(name, notes.strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, "/locations"), status_code=303)
+
+
+@app.post("/locations/{location_id}")
+def update_location(request: Request, location_id: int, name: str = Form(...), notes: str = Form("")):
+    try:
+        models.update_location(location_id, name, notes.strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, "/locations"), status_code=303)
+
+
+@app.post("/locations/{location_id}/delete")
+def delete_location(request: Request, location_id: int):
+    try:
+        models.delete_location(location_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, "/locations"), status_code=303)
+
+
+# ---------- transfers ----------
+@app.post("/hogs/{hog_id}/transfer")
+def request_transfer(request: Request, hog_id: int, to_location_id: int = Form(...), reason: str = Form("")):
+    require_here(request, models.get_hedgehog_row(hog_id))
+    try:
+        models.request_transfer(hog_id, to_location_id, reason.strip() or None, by_user=_user(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+def _pending_transfer(transfer_id: int):
+    t = models.get_transfer(transfer_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    if t["status"] != "pending":
+        raise HTTPException(status_code=400, detail=f"This transfer is already {t['status']}")
+    return t
+
+
+@app.post("/transfers/{transfer_id}/accept")
+def accept_transfer(request: Request, transfer_id: int):
+    t = _pending_transfer(transfer_id)
+    if t["to_location_id"] != current_location_id(request):
+        raise HTTPException(status_code=403, detail=f"Only {t['to_name']} can accept this transfer. Switch to {t['to_name']} first.")
+    try:
+        hog_id = models.accept_transfer(transfer_id, by_user=_user(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/transfers/{transfer_id}/cancel")
+def cancel_transfer(request: Request, transfer_id: int, next: str = Form("")):
+    """Sender withdraws, or receiver declines."""
+    t = _pending_transfer(transfer_id)
+    if current_location_id(request) not in (t["from_location_id"], t["to_location_id"]):
+        raise HTTPException(status_code=403, detail="Only the sending or receiving location can cancel this transfer")
+    try:
+        hog_id = models.cancel_transfer(transfer_id, by_user=_user(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, _safe_next(next) if next else f"/hogs/{hog_id}"), status_code=303)
 
 
 # ---------- api ----------

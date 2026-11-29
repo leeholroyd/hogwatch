@@ -1,4 +1,5 @@
 import os
+import logging
 import sqlite3
 import datetime
 from contextlib import contextmanager
@@ -6,12 +7,23 @@ from contextlib import contextmanager
 from .settings import settings
 
 
+DEFAULT_LOCATION_NAME = "Main site"
+
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS hutches (
+CREATE TABLE IF NOT EXISTS locations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    label TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     notes TEXT,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hutches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    location_id INTEGER REFERENCES locations(id),
+    UNIQUE (location_id, label)
 );
 
 CREATE TABLE IF NOT EXISTS hedgehogs (
@@ -32,7 +44,8 @@ CREATE TABLE IF NOT EXISTS hedgehogs (
     release_site TEXT,
     photo_path TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    location_id INTEGER REFERENCES locations(id)
 );
 
 CREATE TABLE IF NOT EXISTS weight_entries (
@@ -65,6 +78,21 @@ CREATE TABLE IF NOT EXISTS photos (
     created_at TEXT NOT NULL
 );
 
+-- A hog moving between locations. status: pending -> accepted | cancelled.
+-- The hog stays at from_location until the receiving location accepts it.
+CREATE TABLE IF NOT EXISTS transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    from_location_id INTEGER NOT NULL REFERENCES locations(id),
+    to_location_id INTEGER NOT NULL REFERENCES locations(id),
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT,
+    requested_by TEXT,
+    requested_at TEXT NOT NULL,
+    resolved_by TEXT,
+    resolved_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     target_release_weight_g REAL NOT NULL,
@@ -82,6 +110,12 @@ CREATE INDEX IF NOT EXISTS idx_hedgehogs_intake ON hedgehogs(intake_date);
 CREATE INDEX IF NOT EXISTS idx_weights_hog ON weight_entries(hedgehog_id, weighed_at);
 CREATE INDEX IF NOT EXISTS idx_notes_hog ON care_notes(hedgehog_id, noted_at);
 CREATE INDEX IF NOT EXISTS idx_photos_hog ON photos(hedgehog_id, taken_at);
+CREATE INDEX IF NOT EXISTS idx_hedgehogs_loc_status ON hedgehogs(location_id, status);
+CREATE INDEX IF NOT EXISTS idx_hutches_loc ON hutches(location_id);
+CREATE INDEX IF NOT EXISTS idx_transfers_hog ON transfers(hedgehog_id, status);
+CREATE INDEX IF NOT EXISTS idx_transfers_from ON transfers(from_location_id, status);
+CREATE INDEX IF NOT EXISTS idx_transfers_to ON transfers(to_location_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_one_pending ON transfers(hedgehog_id) WHERE status = 'pending';
 """
 
 
@@ -135,6 +169,8 @@ def init_db() -> None:
         pass
     with db() as conn:
         conn.executescript(SCHEMA)
+    _migrate_locations()
+    with db() as conn:
         conn.executescript(INDEXES)
         row = conn.execute("SELECT COUNT(*) AS c FROM settings").fetchone()
         if row["c"] == 0:
@@ -150,6 +186,62 @@ def init_db() -> None:
                     settings.backup_keep,
                 ),
             )
+
+
+def _columns(conn, table: str) -> set:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_locations() -> None:
+    """Bring a single-site database up to the multi-location schema. Idempotent.
+
+    Every existing hog and hutch is assigned to the first (default) location, so an upgraded install
+    looks exactly as before until a second location is added. Runs on its own connection with foreign
+    keys off because rebuilding `hutches` (to make labels unique per location instead of globally)
+    means dropping a table that hedgehogs reference - SQLite's documented table-rebuild procedure.
+    """
+    conn = sqlite3.connect(settings.db_path, timeout=30, isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT MIN(id) FROM locations").fetchone()
+            loc_id = row[0]
+            if loc_id is None:
+                loc_id = conn.execute(
+                    "INSERT INTO locations (name, notes, created_at) VALUES (?, NULL, ?)",
+                    (DEFAULT_LOCATION_NAME, now_iso()),
+                ).lastrowid
+            if "location_id" not in _columns(conn, "hedgehogs"):
+                conn.execute("ALTER TABLE hedgehogs ADD COLUMN location_id INTEGER REFERENCES locations(id)")
+            if "location_id" not in _columns(conn, "hutches"):
+                conn.execute(
+                    """CREATE TABLE hutches_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        label TEXT NOT NULL,
+                        notes TEXT,
+                        created_at TEXT NOT NULL,
+                        location_id INTEGER REFERENCES locations(id),
+                        UNIQUE (location_id, label))"""
+                )
+                conn.execute(
+                    "INSERT INTO hutches_new (id, label, notes, created_at, location_id) "
+                    "SELECT id, label, notes, created_at, ? FROM hutches",
+                    (loc_id,),
+                )
+                conn.execute("DROP TABLE hutches")
+                conn.execute("ALTER TABLE hutches_new RENAME TO hutches")
+            conn.execute("UPDATE hedgehogs SET location_id=? WHERE location_id IS NULL", (loc_id,))
+            conn.execute("UPDATE hutches SET location_id=? WHERE location_id IS NULL", (loc_id,))
+            bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if bad:  # pre-existing orphans: report, but never refuse to start over them
+                logging.getLogger("hogwatch").warning("foreign key problems in database: %s", bad[:5])
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
 
 
 def get_settings_row(conn=None):

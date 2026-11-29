@@ -15,6 +15,31 @@ release. Built with FastAPI, SQLite, Jinja2 and HTMX. No JavaScript build step.
 - CSV export of hedgehogs, weights and care notes
 - Daily SQLite backup to `/data/backups`, keeping 14
 - Auth via forwarded user header (Pocket ID / OIDC upstream, or HA ingress `X-Remote-User-Name`)
+- Multiple locations sharing one database, with two-step transfers between them (see below)
+
+## Locations
+
+One hogwatch install can serve several rescue locations (e.g. a main site and volunteers' home units).
+
+- **Locations** page: add, rename, and delete unused locations. A fresh or upgraded install starts with
+  one location, "Main site", holding every existing hog and hutch, so nothing changes until a second
+  location is added.
+- **Choosing where you are**: once there is more than one location, a menu in the header picks the
+  location this browser is working at (remembered in a cookie). Home, Weigh, Hutches and Archive show
+  that location's hogs; hutches belong to a location.
+- **Read-only elsewhere**: any hog's full record (weights, notes, photos, timeline) can be viewed from
+  any location, but it can only be changed from the location that holds it. This prevents accidental
+  edits; it is not access control, since anyone can switch location.
+- **Transfers** take two steps. The sending location requests one from the hog's page (optional
+  reason); the hog stays there, marked as in transit, until the receiving location accepts it from
+  "Incoming transfers" on its home page. Either side can cancel or decline. On acceptance the record
+  moves (the hog leaves its old hutch) and the sender keeps it under "Transferred out".
+- The `transferred` *status* still means a hog left the rescue altogether (e.g. to a vet or another
+  rescue); moves between your own locations are recorded as transfers in the timeline and CSV export.
+
+The schema upgrade runs automatically at startup and is idempotent: it adds a `location_id` to hogs
+and hutches, makes hutch labels unique per location, and creates the `locations` and `transfers`
+tables. Take a backup first if you want a way back to an older version.
 
 ## Stack
 

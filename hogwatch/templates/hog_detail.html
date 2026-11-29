@@ -1,129 +1,227 @@
 {% extends "base.html" %}
 {% block title %}{{ hog.tag }} — hogwatch{% endblock %}
+{% block main_class %}wide{% endblock %}
 {% block content %}
-<div class="card">
-  <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
-  <div style="margin-bottom:6px;"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span> · Hutch: {{ hog.hutch_label or '—' }} {% if hog.status=='in_care' %}· Day {{ hog.days_in_care }}{% endif %}</div>
-  {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" style="max-width:100%;border-radius:8px;margin:8px 0">{% endif %}
-  <div>Intake: {{ hog.intake_date }} · Intake weight: {{ hog.intake_weight_g }}g</div>
-  {% if hog.status != 'in_care' %}
-    <div>Outcome: {{ hog.status }} on {{ hog.outcome_date }} {% if hog.release_site %}at {{ hog.release_site }}{% endif %}</div>
-  {% endif %}
-  <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
-    <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}/edit">Edit</a>
-    {% if hog.status=='in_care' %}
-    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
-      <input type="hidden" name="status" value="released">
-      <button class="btn" type="submit">Mark released</button>
-    </form>
-    {% else %}
-    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
-      <input type="hidden" name="status" value="in_care">
-      <button class="btn warn" type="submit">Return to care</button>
-    </form>
-    {% if hog.status=='released' %}
-    <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
-      <button class="btn secondary" type="submit">Archive</button>
-    </form>
-    {% endif %}
-    {% endif %}
-  </div>
-</div>
-
-<div class="card">
-  <h3>Weight chart</h3>
-  <div id="weight-section">
-    {% include "partials/weight_section.html" %}
-  </div>
-</div>
-
-{% if hog.status != 'died' %}
-<div class="card">
-  <h3>Quick weigh</h3>
-  <form method="post" action="{{ root_path }}/weigh" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-section" hx-swap="innerHTML">
-    <input type="hidden" name="hog_id" value="{{ hog.id }}">
-    <label>Grams</label>
-    <input type="number" step="0.1" name="grams" required>
-    <label>Date</label>
-    <input type="date" name="weighed_at" value="{{ today }}">
-    <label>Note</label>
-    <input name="note">
-    <button class="btn" type="submit">Save weight</button>
+{% if not editable %}
+<div class="flag">
+  {{ hog.tag }} is held at <strong>{{ hog.location_name }}</strong>. You're viewing it from {{ current_location.name }}, so it's read-only here.
+  <form method="post" action="{{ root_path }}/location" style="display:inline;">
+    <input type="hidden" name="location_id" value="{{ hog.location_id }}">
+    <input type="hidden" name="next" value="/hogs/{{ hog.id }}">
+    <button class="btn sm ghost" type="submit">Switch to {{ hog.location_name }}</button>
   </form>
 </div>
 {% endif %}
+{% if pending %}
+<div class="card transfer-card">
+  <h3>Transfer pending</h3>
+  <div>{{ pending.from_name }} → <strong>{{ pending.to_name }}</strong> · requested {{ pending.requested_at|when }}{% if pending.requested_by %} by {{ pending.requested_by }}{% endif %}</div>
+  {% if pending.reason %}<div style="margin-top:4px;">{{ pending.reason }}</div>{% endif %}
+  <div class="hog-actions">
+    {% if can_receive %}
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/accept">
+      <button class="btn" type="submit">Accept into {{ pending.to_name }}</button>
+    </form>
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/cancel">
+      <button class="btn danger" type="submit">Decline</button>
+    </form>
+    {% elif editable %}
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/cancel">
+      <button class="btn danger" type="submit">Cancel transfer</button>
+    </form>
+    {% else %}
+    <span style="color:var(--muted);">Switch to {{ pending.to_name }} to accept it.</span>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
-<div class="card">
-  <h3>Photos</h3>
-  {% if photos %}
-  <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px;">
-    {% for ph in photos %}
-    <div style="position:relative;">
-      <a href="{{ root_path }}/photos/{{ ph.path }}" target="_blank" rel="noopener"><img src="{{ root_path }}/photos/thumb_{{ ph.path }}" loading="lazy" decoding="async" alt="Photo taken {{ ph.taken_at }}" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);"></a>
-      <div style="font-size:.75rem; color:var(--muted); margin-top:4px;">{{ ph.taken_at }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
-      {% if ph.path != hog.photo_path %}
-      <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/profile" style="position:absolute; bottom:28px; right:4px;">
-        <button class="btn sm ghost" type="submit" style="padding:2px 6px; min-height:24px; font-size:.7rem;">Set profile</button>
+<div class="card hog-header">
+  {% if hog.photo_path %}
+  <a class="hog-header-photo" href="{{ root_path }}/photos/{{ hog.photo_path }}" target="_blank" rel="noopener">
+    <img src="{{ root_path }}/photos/thumb_{{ hog.photo_path }}" alt="{{ hog.name or hog.tag }}">
+  </a>
+  {% else %}
+  <div class="hog-header-photo placeholder">{{ (hog.name or hog.tag)[:1]|upper }}</div>
+  {% endif %}
+  <div class="hog-header-body">
+    <div class="hog-header-title">
+      <h2>{{ hog.name or hog.tag }}</h2>
+      <span class="hog-sub">{{ hog.tag }}</span>
+      <span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span>
+    </div>
+    <dl class="facts">
+      <div><dt>Latest</dt><dd>{{ hog.latest_weight|grams }}{% if hog.weight_change is not none %} <span class="weight-change {{ 'pos' if hog.weight_change>=0 else 'neg' }}">{{ '+' if hog.weight_change>=0 else '' }}{{ hog.weight_change|grams }}</span>{% endif %}</dd></div>
+      <div><dt>Weighed</dt><dd>{{ hog.latest_weighed_at|ago }}</dd></div>
+      <div><dt>Intake</dt><dd>{{ hog.intake_date|day }} · {{ hog.intake_weight_g|grams }}</dd></div>
+      {% if hog.status == 'in_care' %}<div><dt>In care</dt><dd>Day {{ hog.days_in_care }}</dd></div>{% endif %}
+      <div><dt>Location</dt><dd>{{ hog.location_name }}</dd></div>
+      <div><dt>Hutch</dt><dd>{{ hog.hutch_label or '—' }}</dd></div>
+      {% if hog.status != 'in_care' %}<div><dt>Outcome</dt><dd>{{ hog.status|replace('_',' ') }} {{ hog.outcome_date|day }}{% if hog.release_site %} at {{ hog.release_site }}{% endif %}</dd></div>{% endif %}
+      <div><dt>Sex / age</dt><dd>{{ hog.sex }} · {{ hog.age_class }}</dd></div>
+      {% if hog.reason %}<div><dt>Reason</dt><dd>{{ hog.reason }}</dd></div>{% endif %}
+      {% if hog.found_location %}<div><dt>Found</dt><dd>{{ hog.found_location }}</dd></div>{% endif %}
+      {% if hog.finder_name or hog.finder_contact %}<div><dt>Finder</dt><dd>{{ hog.finder_name or '' }}{% if hog.finder_contact %} · {{ hog.finder_contact }}{% endif %}</dd></div>{% endif %}
+    </dl>
+    {% if editable %}
+    <div class="hog-actions">
+      <a class="btn sm secondary" href="{{ root_path }}/hogs/{{ hog.id }}/edit">Edit</a>
+      {% if hog.status=='in_care' and pending %}
+      {# outcome buttons wait until the transfer is accepted or cancelled #}
+      {% elif hog.status=='in_care' %}
+      <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
+        <input type="hidden" name="status" value="released">
+        <button class="btn sm" type="submit">Mark released</button>
       </form>
       {% else %}
-      <span class="badge in_care" style="position:absolute; bottom:28px; right:4px; font-size:.65rem;">Profile</span>
+      <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
+        <input type="hidden" name="status" value="in_care">
+        <button class="btn sm warn" type="submit">Return to care</button>
+      </form>
+      {% if hog.status=='released' %}
+      <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
+        <button class="btn sm secondary" type="submit">Archive</button>
+      </form>
       {% endif %}
-      <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/delete" style="position:absolute; top:4px; right:4px;">
-        <button class="btn sm danger" type="submit" style="padding:2px 6px; min-height:24px;">×</button>
+      {% endif %}
+    </div>
+    {% if hog.status=='in_care' and not pending and locations|length > 1 %}
+    <details class="reveal">
+      <summary class="btn sm ghost">Transfer to another location</summary>
+      <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/transfer" class="inline-form">
+        <div><label>To</label>
+        <select name="to_location_id" required>
+          {% for loc in locations if loc.id != hog.location_id %}
+          <option value="{{ loc.id }}">{{ loc.name }}</option>
+          {% endfor %}
+        </select></div>
+        <div class="grow"><label>Reason (optional)</label>
+        <input name="reason"></div>
+        <button class="btn sm" type="submit">Request transfer</button>
+      </form>
+      <div class="hint">The hog stays here until the other location accepts it.</div>
+    </details>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+
+<div class="detail-grid">
+  <div class="detail-main">
+    <div class="card order-weight">
+      <h3>Weight</h3>
+      <div id="weight-section">
+        {% include "partials/weight_section.html" %}
+      </div>
+    </div>
+
+    <div class="card order-photos">
+      <h3>Photos <span class="count">{{ photos|length }}</span></h3>
+      {% if photos %}
+      <div class="photo-grid">
+        {% for ph in photos %}
+        <div class="photo-tile">
+          <a href="{{ root_path }}/photos/{{ ph.path }}" target="_blank" rel="noopener"><img src="{{ root_path }}/photos/thumb_{{ ph.path }}" loading="lazy" decoding="async" alt="Photo taken {{ ph.taken_at }}"></a>
+          <div class="photo-caption">{{ ph.taken_at|day }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
+          {% if not editable %}
+          {% elif ph.path != hog.photo_path %}
+          <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/profile" class="photo-profile">
+            <button class="btn sm ghost" type="submit">Set profile</button>
+          </form>
+          {% else %}
+          <span class="badge in_care photo-profile">Profile</span>
+          {% endif %}
+          {% if editable %}
+          <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/delete" class="photo-delete">
+            <button class="btn sm danger" type="submit" aria-label="Delete photo">×</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty">No photos yet.</div>
+      {% endif %}
+      {% if editable %}
+      <details class="reveal">
+        <summary class="btn sm ghost">Add photo</summary>
+        <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data">
+          <label>Add photo</label>
+          <input type="file" name="photo" accept="image/*" required>
+          <div class="inline-form">
+            <div><label>Date taken</label>
+            <input type="date" name="taken_at" value="{{ today }}" max="{{ today }}"></div>
+            <div class="grow"><label>Note (optional)</label>
+            <input name="note"></div>
+          </div>
+          <button class="btn sm" type="submit">Upload photo</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="detail-side">
+    {% if editable and hog.status != 'died' %}
+    <div class="card order-weigh">
+      <h3>Quick weigh</h3>
+      <form method="post" action="{{ root_path }}/weigh" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-section" hx-swap="innerHTML" hx-on::after-request="if (event.detail.successful) this.grams.value = ''">
+        <input type="hidden" name="hog_id" value="{{ hog.id }}">
+        <div class="inline-form">
+          <div class="grow"><label>Grams</label>
+          <input type="number" step="0.1" min="0.1" name="grams" inputmode="decimal" required></div>
+          <div><label>Date</label>
+          <input type="date" name="weighed_at" value="{{ today }}" max="{{ today }}"></div>
+        </div>
+        <label>Note</label>
+        <input name="note">
+        <button class="btn" type="submit">Save weight</button>
       </form>
     </div>
-    {% endfor %}
+    {% endif %}
+
+    <div class="card order-notes">
+      <h3>Care notes</h3>
+      {% if editable %}
+      <details class="reveal" style="margin-top:0;">
+        <summary class="btn sm">Add note</summary>
+        <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML" hx-on::after-request="if (event.detail.successful) { this.reset(); this.closest('details').open = false; }">
+          <input type="hidden" name="hog_id" value="{{ hog.id }}">
+          <div class="inline-form">
+            <div><label>Type</label>
+            <select name="type">
+              {% for t in ['feeding','treatment','observation','cleaning'] %}
+              <option value="{{ t }}">{{ t }}</option>
+              {% endfor %}
+            </select></div>
+            <div class="grow"><label>When (optional)</label>
+            <input type="datetime-local" name="noted_at"></div>
+          </div>
+          <label>Note</label>
+          <textarea name="text" rows="3" required></textarea>
+          <button class="btn sm" type="submit">Save note</button>
+        </form>
+      </details>
+      {% endif %}
+      <div id="notes-list">{% include "partials/notes_list.html" %}</div>
+    </div>
+
+    <div class="card order-timeline">
+      <h3>Timeline</h3>
+      {% if events %}
+      <ul class="timeline">
+        {% for e in events %}
+        <li>
+          <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died','transfer'] else 'in_care' }}">{{ e.type }}</span>
+          <span class="timeline-text">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/thumb_{{ e.path }}" loading="lazy" alt="photo">{% endif %}</span>
+          <span class="timeline-date">{{ e.date|day }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <div class="empty">No events yet.</div>
+      {% endif %}
+    </div>
   </div>
-  {% else %}
-  <div class="empty">No photos yet.</div>
-  {% endif %}
-  <details style="margin-top:10px;">
-    <summary class="btn sm ghost" style="display:inline-flex; cursor:pointer;">Add photo</summary>
-    <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data" style="margin-top:10px;">
-      <label>Add photo</label>
-      <input type="file" name="photo" accept="image/*" required>
-      <label>Date taken</label>
-      <input type="date" name="taken_at" value="{{ today }}">
-      <label>Note (optional)</label>
-      <input name="note">
-      <button class="btn sm" type="submit">Upload photo</button>
-    </form>
-  </details>
-</div>
-
-<div class="card">
-  <h3>Timeline</h3>
-  {% if events %}
-  <ul style="list-style:none; padding:0; margin:0;">
-    {% for e in events %}
-    <li style="padding:8px 0; border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center;">
-      <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died'] else 'in_care' }}">{{ e.type }}</span>
-      <span style="flex:1;">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/thumb_{{ e.path }}" loading="lazy" alt="photo" style="width:40px;height:40px;object-fit:cover;border-radius:6px;vertical-align:middle;">{% endif %}</span>
-      <span style="color:var(--muted); font-size:.8rem;">{{ e.date }}</span>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <div class="empty">No events yet.</div>
-  {% endif %}
-</div>
-
-<div class="card">
-  <h3>Care notes</h3>
-    <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML" hx-on::after-request="this.reset()">
-    <input type="hidden" name="hog_id" value="{{ hog.id }}">
-    <label>Type</label>
-    <select name="type">
-      {% for t in ['feeding','treatment','observation','cleaning'] %}
-      <option value="{{ t }}">{{ t }}</option>
-      {% endfor %}
-    </select>
-    <label>Note</label>
-    <textarea name="text" required></textarea>
-    <label>When (optional)</label>
-    <input type="datetime-local" name="noted_at">
-    <button class="btn" type="submit">Add note</button>
-  </form>
-  <div id="notes-list">{% include "partials/notes_list.html" %}</div>
 </div>
 {% endblock %}

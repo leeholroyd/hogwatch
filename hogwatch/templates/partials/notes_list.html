@@ -1,9 +1,13 @@
 {% if notes %}
 <ul class="notes-list">
   {% for n in notes %}
-  <li><strong>{{ n.type }}</strong> — {{ n.noted_at }} {% if n.by_user %}by {{ n.by_user }}{% endif %}<br>{{ n.text }}</li>
+  <li>
+    <div class="note-head"><span class="note-type {{ n.type }}">{{ n.type }}</span>
+      <span class="note-meta">{{ n.noted_at|when }}{% if n.by_user %} · {{ n.by_user }}{% endif %}</span></div>
+    <div class="note-text">{{ n.text }}</div>
+  </li>
   {% endfor %}
 </ul>
 {% else %}
-<p>No notes yet.</p>
+<p class="empty">No notes yet.</p>
 {% endif %}

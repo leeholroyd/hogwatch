@@ -17,17 +17,36 @@
       <circle cx="19" cy="13" r="1.5" fill="#fff"/>
     </svg>
     <h1>hogwatch</h1>
+    {% if locations|length > 1 %}
+    <form class="loc-switch" method="post" action="{{ root_path }}/location">
+      <input type="hidden" name="next" value="{{ request.url.path }}">
+      <label for="loc-select" class="visually-hidden">Working at</label>
+      <select id="loc-select" name="location_id" onchange="this.form.submit()">
+        {% for loc in locations %}
+        <option value="{{ loc.id }}" {% if loc.id == current_location.id %}selected{% endif %}>{{ loc.name }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button class="btn sm" type="submit">Switch</button></noscript>
+    </form>
+    {% endif %}
   </div>
+  {% set path = request.url.path %}
+  {% set section = 'home' if path == '/' or (path.startswith('/hogs/') and path != '/hogs/new') else
+                   'weigh' if path.startswith('/weigh') or path.startswith('/weight') else
+                   'intake' if path == '/hogs/new' else
+                   'hutches' if path.startswith('/hutches') else
+                   'archive' if path.startswith('/archive') else
+                   'locations' if path.startswith('/locations') else
+                   'settings' if path.startswith('/settings') else '' %}
   <nav>
-    <a href="{{ root_path }}/">Home</a>
-    <a href="{{ root_path }}/weigh">Weigh</a>
-    <a href="{{ root_path }}/hogs/new">Intake</a>
-    <a href="{{ root_path }}/hutches">Hutches</a>
-    <a href="{{ root_path }}/archive">Archive</a>
-    <a href="{{ root_path }}/settings">Settings</a>
+    {% for key, href, label in [('home', '/', 'Home'), ('weigh', '/weigh', 'Weigh'), ('intake', '/hogs/new', 'Intake'),
+                                 ('hutches', '/hutches', 'Hutches'), ('archive', '/archive', 'Archive'),
+                                 ('locations', '/locations', 'Locations'), ('settings', '/settings', 'Settings')] %}
+    <a href="{{ root_path }}{{ href }}"{% if key == section %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
   </nav>
 </header>
-<main>
+<main class="{% block main_class %}{% endblock %}">
   {% block content %}{% endblock %}
 </main>
 <footer>hogwatch — hedgehog rescue log</footer>

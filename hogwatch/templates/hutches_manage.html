@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Manage hutches — hogwatch{% endblock %}
 {% block content %}
-<h1>Manage hutches</h1>
+<h1>Manage hutches{% if locations|length > 1 %} <small style="color:var(--muted);font-weight:400;">at {{ current_location.name }}</small>{% endif %}</h1>
 <form method="post" action="{{ root_path }}/hutches">
   <label>Label</label>
   <input name="label" required>
