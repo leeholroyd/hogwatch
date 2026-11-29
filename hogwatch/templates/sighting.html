@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Add sighting — hogwatch{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Add sighting for {{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
+  <div class="hog-meta">Released {{ hog.outcome_date|day }}{% if hog.release_site %} at {{ hog.release_site }}{% endif %}</div>
+  <div style="margin-top:12px;">
+    {% with next_path='/' %}{% include "partials/sighting_form.html" %}{% endwith %}
+  </div>
+  <a class="btn sm secondary" href="{{ root_path }}/hogs/{{ hog.id }}">Cancel</a>
+</div>
+{% endblock %}

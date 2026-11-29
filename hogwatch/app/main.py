@@ -123,7 +123,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.2.1", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -429,9 +429,10 @@ def healthz():
 
 # ---------- home ----------
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, q: str = "", all_released: int = 0, overdue: int = 0):
+def home(request: Request, q: str = "", all_released: int = 0, overdue: int = 0, show_hidden: int = 0):
     limit = None if all_released else RELEASED_PAGE
-    data = models.home_lists(current_location_id(request), search=q or None, released_limit=limit)
+    data = models.home_lists(current_location_id(request), search=q or None, released_limit=limit,
+                             show_hidden=bool(show_hidden))
     # overdue first, otherwise newest intake first (sort is stable)
     data["hogs"].sort(key=lambda h: not h.get("weigh_overdue"))
     overdue_count = sum(1 for h in data["hogs"] if h.get("weigh_overdue"))
@@ -440,6 +441,7 @@ def home(request: Request, q: str = "", all_released: int = 0, overdue: int = 0)
         data["hogs"] = [h for h in data["hogs"] if h.get("weigh_overdue")]
     return templates.TemplateResponse(request, "home.html", ctx(
         request, q=q, overdue_count=overdue_count, overdue_only=bool(overdue), in_care_total=in_care_total,
+        show_hidden=bool(show_hidden),
         weigh_overdue_days=models.settings_weigh_overdue(), **data))
 
 
@@ -534,7 +536,7 @@ def hog_detail(request: Request, hog_id: int):
     weights = models.list_weights(hog_id)
     notes = models.list_notes(hog_id)
     photos = models.list_photos(hog_id)
-    transfers = models.list_hog_transfers(hog_id)
+    transfers, sightings = models.hog_history(hog_id)
     target = models.get_target_weight()
     overwinter = models.get_overwinter_threshold()
     here = current_location_id(request)
@@ -544,6 +546,9 @@ def hog_detail(request: Request, hog_id: int):
     events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({_grams(hog['intake_weight_g'])})"})
     for ph in photos:
         events.append({"date": ph["taken_at"], "type": "photo", "text": "Photo added", "path": ph["path"]})
+    for s in sightings:
+        events.append({"date": s["seen_at"], "type": "sighting",
+                       "text": "Seen" + (f" at {s['place']}" if s.get("place") else "")})
     for t in transfers:
         if t["status"] == "accepted":
             events.append({"date": t["resolved_at"][:10], "type": "transferred",
@@ -560,7 +565,8 @@ def hog_detail(request: Request, hog_id: int):
     return templates.TemplateResponse(request,
         "hog_detail.html",
         ctx(request, hog=hog, weights=weights, notes=notes, photos=photos, events=events, target=target,
-            overwinter=overwinter, editable=editable, pending=pending, transfers=transfers,
+            overwinter=overwinter, editable=editable, pending=pending, transfers=transfers, sightings=sightings,
+            can_sight=hog["status"] in models.SIGHTABLE_STATUS,
             can_receive=bool(pending and pending["to_location_id"] == here)),
     )
 
@@ -1012,6 +1018,57 @@ def cancel_transfer(request: Request, transfer_id: int, next: str = Form("")):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return RedirectResponse(url=u(request, _safe_next(next) if next else f"/hogs/{hog_id}"), status_code=303)
+
+
+# ---------- hide transferred-out hogs ----------
+@app.post("/hogs/{hog_id}/hide")
+def hide_transferred(request: Request, hog_id: int):
+    try:
+        models.hide_transferred(current_location_id(request), hog_id, by_user=_user(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, "/"), status_code=303)
+
+
+@app.post("/hogs/{hog_id}/unhide")
+def unhide_transferred(request: Request, hog_id: int):
+    models.unhide_transferred(current_location_id(request), hog_id)
+    return RedirectResponse(url=u(request, "/?show_hidden=1"), status_code=303)
+
+
+# ---------- sightings ----------
+def _require_sightable(request: Request, hog_id: int):
+    hog = require_here(request, models.get_hedgehog_row(hog_id))
+    if hog.get("status") not in models.SIGHTABLE_STATUS:
+        raise HTTPException(status_code=400, detail="Sightings can only be added for a released hog")
+    return hog
+
+
+@app.get("/hogs/{hog_id}/sighting", response_class=HTMLResponse)
+def sighting_form(request: Request, hog_id: int):
+    hog = _require_sightable(request, hog_id)
+    return templates.TemplateResponse(request, "sighting.html", ctx(request, hog=hog))
+
+
+@app.post("/hogs/{hog_id}/sightings")
+def add_sighting(request: Request, hog_id: int, seen_at: str = Form(""), place: str = Form(""),
+                 note: str = Form(""), next: str = Form("")):
+    _require_sightable(request, hog_id)
+    try:
+        models.add_sighting(hog_id, seen_at or None, place.strip() or None, note.strip() or None, by_user=_user(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, _safe_next(next) if next else f"/hogs/{hog_id}"), status_code=303)
+
+
+@app.post("/sightings/{sighting_id}/delete")
+def delete_sighting(request: Request, sighting_id: int):
+    s = models.get_sighting(sighting_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="Sighting not found")
+    require_here(request, models.get_hedgehog_row(s["hedgehog_id"]))
+    models.delete_sighting(sighting_id)
+    return RedirectResponse(url=u(request, f"/hogs/{s['hedgehog_id']}"), status_code=303)
 
 
 # ---------- api ----------
