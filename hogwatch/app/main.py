@@ -143,6 +143,19 @@ def _date_ordinal(value):
 templates.env.filters["ordinal"] = _date_ordinal
 
 
+def _grams(value):
+    """431.0 -> '431g', 431.5 -> '431.5g', None -> '—'."""
+    if value is None:
+        return "—"
+    try:
+        v = round(float(value), 1)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{v:.0f}g" if v == int(v) else f"{v:.1f}g"
+
+templates.env.filters["grams"] = _grams
+
+
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
     import html as _html
