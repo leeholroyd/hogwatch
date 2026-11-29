@@ -5,6 +5,29 @@
   <input name="q" value="{{ q }}" placeholder="Search name, tag or location" style="margin:0;">
   <button class="btn sm" type="submit">Search</button>
 </form>
+{% if incoming %}
+<h2>Incoming transfers</h2>
+{% for t in incoming %}
+<div class="card transfer-card">
+  <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+    <h2 style="margin:0;"><a href="{{ root_path }}/hogs/{{ t.hedgehog_id }}">{{ t.name or t.tag }}</a></h2>
+    <span class="badge transfer">incoming</span>
+  </div>
+  <small style="color:var(--muted);">{{ t.tag }} · from {{ t.from_name }} · requested {{ t.requested_at[:10] }}{% if t.requested_by %} by {{ t.requested_by }}{% endif %}</small>
+  {% if t.reason %}<div style="margin-top:6px;">{{ t.reason }}</div>{% endif %}
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+    <form method="post" action="{{ root_path }}/transfers/{{ t.id }}/accept" style="display:inline;">
+      <button class="btn sm" type="submit">Accept</button>
+    </form>
+    <form method="post" action="{{ root_path }}/transfers/{{ t.id }}/cancel" style="display:inline;">
+      <input type="hidden" name="next" value="/">
+      <button class="btn sm danger" type="submit">Decline</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+{% endif %}
+
 {% if overdue_count %}
 <div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in the last {{ weigh_overdue_days }} days</div>
 {% endif %}
@@ -14,7 +37,7 @@
 <div class="card">
   <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
     <h2 style="margin:0;"><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a></h2>
-    <span class="badge in_care">in care</span>
+    {% if hog.pending_transfer_id %}<span class="badge transfer">→ {{ hog.pending_to_name }}</span>{% else %}<span class="badge in_care">in care</span>{% endif %}
   </div>
   <small style="color:var(--muted);">{{ hog.tag }}</small>
   {% if hog.photo_path %}<img src="{{ root_path }}/photos/thumb_{{ hog.photo_path }}" loading="lazy" decoding="async" alt="photo" style="width:72px;height:72px;object-fit:cover;border-radius:10px;margin:8px 0;box-shadow:var(--shadow);">{% endif %}
@@ -61,5 +84,18 @@
 {% if released_total > released|length %}
 <div class="card empty">Showing {{ released|length }} of {{ released_total }} released.
   <a href="{{ root_path }}/?all_released=1{% if q %}&q={{ q|urlencode }}{% endif %}">Show all</a></div>
+{% endif %}
+
+{% if transferred_out %}
+<h2>Transferred out</h2>
+{% for hog in transferred_out %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+    <h2 style="margin:0;"><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a></h2>
+    <span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span>
+  </div>
+  <small style="color:var(--muted);">{{ hog.tag }} · now at {{ hog.location_name }} · moved {{ (hog.transferred_at or '')[:10] }}</small>
+</div>
+{% endfor %}
 {% endif %}
 {% endblock %}

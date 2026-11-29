@@ -1,17 +1,53 @@
 {% extends "base.html" %}
 {% block title %}{{ hog.tag }} — hogwatch{% endblock %}
 {% block content %}
+{% if not editable %}
+<div class="flag">
+  {{ hog.tag }} is held at <strong>{{ hog.location_name }}</strong>. You're viewing it from {{ current_location.name }}, so it's read-only here.
+  <form method="post" action="{{ root_path }}/location" style="display:inline;">
+    <input type="hidden" name="location_id" value="{{ hog.location_id }}">
+    <input type="hidden" name="next" value="/hogs/{{ hog.id }}">
+    <button class="btn sm ghost" type="submit">Switch to {{ hog.location_name }}</button>
+  </form>
+</div>
+{% endif %}
+{% if pending %}
+<div class="card transfer-card">
+  <h3>Transfer pending</h3>
+  <div>{{ pending.from_name }} → <strong>{{ pending.to_name }}</strong> · requested {{ pending.requested_at[:10] }}{% if pending.requested_by %} by {{ pending.requested_by }}{% endif %}</div>
+  {% if pending.reason %}<div style="margin-top:4px;">{{ pending.reason }}</div>{% endif %}
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+    {% if can_receive %}
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/accept" style="display:inline;">
+      <button class="btn" type="submit">Accept into {{ pending.to_name }}</button>
+    </form>
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/cancel" style="display:inline;">
+      <button class="btn danger" type="submit">Decline</button>
+    </form>
+    {% elif editable %}
+    <form method="post" action="{{ root_path }}/transfers/{{ pending.id }}/cancel" style="display:inline;">
+      <button class="btn danger" type="submit">Cancel transfer</button>
+    </form>
+    {% else %}
+    <span style="color:var(--muted);">Switch to {{ pending.to_name }} to accept it.</span>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 <div class="card">
   <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
-  <div style="margin-bottom:6px;"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span> · Hutch: {{ hog.hutch_label or '—' }} {% if hog.status=='in_care' %}· Day {{ hog.days_in_care }}{% endif %}</div>
+  <div style="margin-bottom:6px;"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span> · {{ hog.location_name }} · Hutch: {{ hog.hutch_label or '—' }} {% if hog.status=='in_care' %}· Day {{ hog.days_in_care }}{% endif %}</div>
   {% if hog.photo_path %}<img src="{{ root_path }}/photos/{{ hog.photo_path }}" style="max-width:100%;border-radius:8px;margin:8px 0">{% endif %}
   <div>Intake: {{ hog.intake_date }} · Intake weight: {{ hog.intake_weight_g }}g</div>
   {% if hog.status != 'in_care' %}
     <div>Outcome: {{ hog.status }} on {{ hog.outcome_date }} {% if hog.release_site %}at {{ hog.release_site }}{% endif %}</div>
   {% endif %}
+  {% if editable %}
   <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
     <a class="btn secondary" href="{{ root_path }}/hogs/{{ hog.id }}/edit">Edit</a>
-    {% if hog.status=='in_care' %}
+    {% if hog.status=='in_care' and pending %}
+    {# outcome buttons wait until the transfer is accepted or cancelled #}
+    {% elif hog.status=='in_care' %}
     <form style="display:inline" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/status">
       <input type="hidden" name="status" value="released">
       <button class="btn" type="submit">Mark released</button>
@@ -28,6 +64,24 @@
     {% endif %}
     {% endif %}
   </div>
+  {% if hog.status=='in_care' and not pending and locations|length > 1 %}
+  <details style="margin-top:10px;">
+    <summary class="btn sm ghost" style="display:inline-flex; cursor:pointer;">Transfer to another location</summary>
+    <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/transfer" style="margin-top:10px;">
+      <label>To</label>
+      <select name="to_location_id" required>
+        {% for loc in locations if loc.id != hog.location_id %}
+        <option value="{{ loc.id }}">{{ loc.name }}</option>
+        {% endfor %}
+      </select>
+      <label>Reason (optional)</label>
+      <input name="reason">
+      <button class="btn sm" type="submit">Request transfer</button>
+      <div style="font-size:.8rem; color:var(--muted); margin-top:6px;">The hog stays here until the other location accepts it.</div>
+    </form>
+  </details>
+  {% endif %}
+  {% endif %}
 </div>
 
 <div class="card">
@@ -37,7 +91,7 @@
   </div>
 </div>
 
-{% if hog.status != 'died' %}
+{% if editable and hog.status != 'died' %}
 <div class="card">
   <h3>Quick weigh</h3>
   <form method="post" action="{{ root_path }}/weigh" hx-post="{{ root_path }}/partials/weight" hx-target="#weight-section" hx-swap="innerHTML">
@@ -61,22 +115,26 @@
     <div style="position:relative;">
       <a href="{{ root_path }}/photos/{{ ph.path }}" target="_blank" rel="noopener"><img src="{{ root_path }}/photos/thumb_{{ ph.path }}" loading="lazy" decoding="async" alt="Photo taken {{ ph.taken_at }}" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; box-shadow:var(--shadow);"></a>
       <div style="font-size:.75rem; color:var(--muted); margin-top:4px;">{{ ph.taken_at }}{% if ph.note %} — {{ ph.note }}{% endif %}</div>
-      {% if ph.path != hog.photo_path %}
+      {% if not editable %}
+      {% elif ph.path != hog.photo_path %}
       <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/profile" style="position:absolute; bottom:28px; right:4px;">
         <button class="btn sm ghost" type="submit" style="padding:2px 6px; min-height:24px; font-size:.7rem;">Set profile</button>
       </form>
       {% else %}
       <span class="badge in_care" style="position:absolute; bottom:28px; right:4px; font-size:.65rem;">Profile</span>
       {% endif %}
+      {% if editable %}
       <form method="post" action="{{ root_path }}/photo/{{ ph.id }}/delete" style="position:absolute; top:4px; right:4px;">
         <button class="btn sm danger" type="submit" style="padding:2px 6px; min-height:24px;">×</button>
       </form>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
   {% else %}
   <div class="empty">No photos yet.</div>
   {% endif %}
+  {% if editable %}
   <details style="margin-top:10px;">
     <summary class="btn sm ghost" style="display:inline-flex; cursor:pointer;">Add photo</summary>
     <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/photos" enctype="multipart/form-data" style="margin-top:10px;">
@@ -89,6 +147,7 @@
       <button class="btn sm" type="submit">Upload photo</button>
     </form>
   </details>
+  {% endif %}
 </div>
 
 <div class="card">
@@ -97,7 +156,7 @@
   <ul style="list-style:none; padding:0; margin:0;">
     {% for e in events %}
     <li style="padding:8px 0; border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center;">
-      <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died'] else 'in_care' }}">{{ e.type }}</span>
+      <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died','transfer'] else 'in_care' }}">{{ e.type }}</span>
       <span style="flex:1;">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/thumb_{{ e.path }}" loading="lazy" alt="photo" style="width:40px;height:40px;object-fit:cover;border-radius:6px;vertical-align:middle;">{% endif %}</span>
       <span style="color:var(--muted); font-size:.8rem;">{{ e.date }}</span>
     </li>
@@ -110,6 +169,7 @@
 
 <div class="card">
   <h3>Care notes</h3>
+    {% if editable %}
     <form method="post" action="{{ root_path }}/partials/note" hx-post="{{ root_path }}/partials/note" hx-target="#notes-list" hx-swap="innerHTML" hx-on::after-request="this.reset()">
     <input type="hidden" name="hog_id" value="{{ hog.id }}">
     <label>Type</label>
@@ -124,6 +184,7 @@
     <input type="datetime-local" name="noted_at">
     <button class="btn" type="submit">Add note</button>
   </form>
+  {% endif %}
   <div id="notes-list">{% include "partials/notes_list.html" %}</div>
 </div>
 {% endblock %}

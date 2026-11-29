@@ -49,11 +49,13 @@
     <td>{{ w.grams }}</td>
     <td>{{ w.note or '' }}</td>
     <td style="white-space:nowrap;">
+      {% if editable %}
       <a class="btn sm ghost" href="{{ root_path }}/weights/{{ w.id }}/edit">Edit</a>
       {% if w.note != 'intake weight' %}
       <form method="post" action="{{ root_path }}/weights/{{ w.id }}/delete" hx-post="{{ root_path }}/partials/weights/{{ w.id }}/delete" hx-target="#weight-section" hx-swap="innerHTML" style="display:inline;">
         <button class="btn sm danger" type="submit">Delete</button>
       </form>
+      {% endif %}
       {% endif %}
     </td>
   </tr>

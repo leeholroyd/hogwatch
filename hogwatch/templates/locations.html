@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Locations — hogwatch{% endblock %}
+{% block content %}
+<h1>Locations</h1>
+<p style="color:var(--muted);">Each location has its own hogs in care, hutches and released list. Pick the one you're
+working at from the menu at the top of the page{% if locations|length < 2 %} (it appears once there is more than one location){% endif %}.
+A hog's record can only be changed at the location that holds it; other locations can still view it.</p>
+
+{% for loc in rows %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+    <h2 style="margin:0;">{{ loc.name }}</h2>
+    {% if loc.id == current_location.id %}<span class="badge in_care">you're here</span>{% endif %}
+  </div>
+  <small style="color:var(--muted);">{{ loc.in_care }} in care · {{ loc.hutches }} hutch{{ 'es' if loc.hutches != 1 else '' }}</small>
+  {% if loc.notes %}<div style="margin-top:6px;">{{ loc.notes }}</div>{% endif %}
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+    {% if loc.id != current_location.id %}
+    <form method="post" action="{{ root_path }}/location" style="display:inline;">
+      <input type="hidden" name="location_id" value="{{ loc.id }}">
+      <input type="hidden" name="next" value="/">
+      <button class="btn sm" type="submit">Work here</button>
+    </form>
+    {% endif %}
+    {% if loc.references_count == 0 and rows|length > 1 %}
+    <form method="post" action="{{ root_path }}/locations/{{ loc.id }}/delete" style="display:inline;">
+      <button class="btn sm danger" type="submit">Delete</button>
+    </form>
+    {% endif %}
+  </div>
+  <details style="margin-top:10px;">
+    <summary class="btn sm ghost" style="display:inline-flex; cursor:pointer;">Rename</summary>
+    <form method="post" action="{{ root_path }}/locations/{{ loc.id }}" style="margin-top:10px;">
+      <label>Name</label>
+      <input name="name" value="{{ loc.name }}" required maxlength="80">
+      <label>Notes</label>
+      <input name="notes" value="{{ loc.notes or '' }}">
+      <button class="btn sm" type="submit">Save</button>
+    </form>
+  </details>
+</div>
+{% endfor %}
+
+<div class="card">
+  <h3>Add a location</h3>
+  <form method="post" action="{{ root_path }}/locations">
+    <label>Name</label>
+    <input name="name" required maxlength="80" placeholder="e.g. Sarah's garden unit">
+    <label>Notes (optional)</label>
+    <input name="notes" placeholder="Address, contact, etc.">
+    <button class="btn" type="submit">Add location</button>
+  </form>
+</div>
+{% endblock %}

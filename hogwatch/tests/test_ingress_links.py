@@ -6,6 +6,7 @@ each link, form action and htmx URL against the real routing table.
 """
 import io
 import re
+import uuid
 from html.parser import HTMLParser
 
 import pytest
@@ -50,7 +51,7 @@ def _fixture_ids():
     buf = io.BytesIO()
     Image.new("RGB", (60, 40), "red").save(buf, "JPEG")
     buf.seek(0)
-    models.create_hutch(f"LINKS-H-{id(buf)}")
+    models.create_hutch(f"LINKS-H-{uuid.uuid4().hex[:8]}")
     hog_id = models.create_hedgehog({"name": "LinkHog", "intake_date": "2025-03-01", "intake_weight_g": 300})
     client.post(f"/hogs/{hog_id}/photos", files={"photo": ("a.jpg", buf, "image/jpeg")})
     models.add_weight(hog_id, 320, "2025-03-05")

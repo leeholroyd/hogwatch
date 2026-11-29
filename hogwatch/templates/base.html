@@ -17,6 +17,18 @@
       <circle cx="19" cy="13" r="1.5" fill="#fff"/>
     </svg>
     <h1>hogwatch</h1>
+    {% if locations|length > 1 %}
+    <form class="loc-switch" method="post" action="{{ root_path }}/location">
+      <input type="hidden" name="next" value="{{ request.url.path }}">
+      <label for="loc-select" class="visually-hidden">Working at</label>
+      <select id="loc-select" name="location_id" onchange="this.form.submit()">
+        {% for loc in locations %}
+        <option value="{{ loc.id }}" {% if loc.id == current_location.id %}selected{% endif %}>{{ loc.name }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button class="btn sm" type="submit">Switch</button></noscript>
+    </form>
+    {% endif %}
   </div>
   <nav>
     <a href="{{ root_path }}/">Home</a>
@@ -24,6 +36,7 @@
     <a href="{{ root_path }}/hogs/new">Intake</a>
     <a href="{{ root_path }}/hutches">Hutches</a>
     <a href="{{ root_path }}/archive">Archive</a>
+    <a href="{{ root_path }}/locations">Locations</a>
     <a href="{{ root_path }}/settings">Settings</a>
   </nav>
 </header>

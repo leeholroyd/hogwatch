@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Hutches — hogwatch{% endblock %}
 {% block content %}
-<h1>Hutches</h1>
+<h1>Hutches{% if locations|length > 1 %} <small style="color:var(--muted);font-weight:400;">at {{ current_location.name }}</small>{% endif %}</h1>
 <div class="grid">
 {% for h in hutches %}
   <div class="card">

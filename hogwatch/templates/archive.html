@@ -10,6 +10,12 @@
     <option value="{{ y }}" {% if (not show_all) and year==y %}selected{% endif %}>{{ y }}</option>
     {% endfor %}
   </select>
+  {% if locations|length > 1 %}
+  <label style="display:flex; gap:8px; align-items:center; font-weight:400;">
+    <input type="checkbox" name="all_locations" value="1" {% if all_locations %}checked{% endif %} style="width:auto; margin:0;">
+    All locations (otherwise {{ current_location.name }} only)
+  </label>
+  {% endif %}
   <button class="btn" type="submit">Filter</button>
 </form>
 {% if stats %}<div class="card">
@@ -21,13 +27,14 @@
 <div class="card">
   <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
   <div>Status: {{ hog.status }} · Outcome: {{ hog.outcome_date }} · {{ hog.release_site or '' }}</div>
+  {% if locations|length > 1 %}<div>Location: {{ hog.location_name }}</div>{% endif %}
   <div>Intake: {{ hog.intake_date }} · Latest weight: {{ hog.latest_weight or '—' }}g</div>
 </div>
 {% else %}
 <div class="card">No archived hogs.</div>
 {% endfor %}
 {% macro pager_link(n, label) -%}
-<a class="btn sm ghost" href="{{ root_path }}/archive?page={{ n }}&q={{ q|urlencode }}&year={{ '' if show_all else year }}">{{ label }}</a>
+<a class="btn sm ghost" href="{{ root_path }}/archive?page={{ n }}&q={{ q|urlencode }}&year={{ '' if show_all else year }}{% if all_locations %}&all_locations=1{% endif %}">{{ label }}</a>
 {%- endmacro %}
 {% if pages > 1 %}
 <div style="display:flex;gap:8px;align-items:center;justify-content:center;margin:12px 0;">

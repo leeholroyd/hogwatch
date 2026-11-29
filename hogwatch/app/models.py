@@ -10,6 +10,7 @@ VALID_SEX = ("unknown", "male", "female")
 VALID_AGE = ("hoglet", "juvenile", "adult")
 VALID_STATUS = ("in_care", "released", "archived", "transferred", "died")
 VALID_NOTE_TYPES = ("feeding", "treatment", "observation", "cleaning")
+VALID_TRANSFER_STATUS = ("pending", "accepted", "cancelled")
 
 
 def _row_to_dict(row):
@@ -24,6 +25,11 @@ def _row_to_dict(row):
 _HOG_SELECT = """
 SELECT h.*,
   (SELECT label FROM hutches WHERE id = h.hutch_id) AS hutch_label,
+  (SELECT name FROM locations WHERE id = h.location_id) AS location_name,
+  (SELECT t.id FROM transfers t WHERE t.hedgehog_id = h.id AND t.status = 'pending') AS pending_transfer_id,
+  (SELECT t.to_location_id FROM transfers t WHERE t.hedgehog_id = h.id AND t.status = 'pending') AS pending_to_location_id,
+  (SELECT l.name FROM transfers t JOIN locations l ON l.id = t.to_location_id
+     WHERE t.hedgehog_id = h.id AND t.status = 'pending')       AS pending_to_name,
   (SELECT grams      FROM weight_entries w WHERE w.hedgehog_id = h.id
      ORDER BY w.weighed_at DESC, w.id DESC LIMIT 1)            AS latest_weight,
   (SELECT weighed_at FROM weight_entries w WHERE w.hedgehog_id = h.id
@@ -58,21 +64,110 @@ def next_tag(conn) -> str:
     return f"HH-{n:04d}"
 
 
-def create_hutch(label: str, notes: str = None) -> int:
+# ---------- locations ----------
+def default_location_id(conn=None) -> int:
+    """The first location. Used when nothing (cookie, caller) says otherwise."""
+    if conn is None:
+        with db() as c:
+            return default_location_id(c)
+    row = conn.execute("SELECT MIN(id) AS m FROM locations").fetchone()
+    if row["m"] is None:
+        raise RuntimeError("no locations configured")
+    return row["m"]
+
+
+def list_locations() -> list[dict]:
     with db() as conn:
-        row = conn.execute("SELECT id FROM hutches WHERE label=?", (label,)).fetchone()
+        return [_row_to_dict(r) for r in conn.execute("SELECT * FROM locations ORDER BY id").fetchall()]
+
+
+def list_locations_with_counts() -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT l.*,
+                 (SELECT COUNT(*) FROM hedgehogs h WHERE h.location_id = l.id AND h.status = 'in_care') AS in_care,
+                 (SELECT COUNT(*) FROM hutches u WHERE u.location_id = l.id) AS hutches,
+                 (SELECT COUNT(*) FROM hedgehogs h WHERE h.location_id = l.id)
+                   + (SELECT COUNT(*) FROM transfers t WHERE t.from_location_id = l.id OR t.to_location_id = l.id)
+                   AS references_count
+               FROM locations l ORDER BY l.id"""
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def get_location(location_id: int):
+    with db() as conn:
+        return _row_to_dict(conn.execute("SELECT * FROM locations WHERE id=?", (location_id,)).fetchone())
+
+
+def _clean_location_name(name) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("location name is required")
+    if len(name) > 80:
+        raise ValueError("location name is too long")
+    return name
+
+
+def create_location(name: str, notes: str = None) -> int:
+    name = _clean_location_name(name)
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM locations WHERE name=?", (name,)).fetchone():
+            raise ValueError("a location with that name already exists")
+        return conn.execute(
+            "INSERT INTO locations (name, notes, created_at) VALUES (?, ?, ?)", (name, notes, now_iso())
+        ).lastrowid
+
+
+def update_location(location_id: int, name: str, notes: str = None) -> None:
+    name = _clean_location_name(name)
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM locations WHERE id=?", (location_id,)).fetchone():
+            raise ValueError("location not found")
+        if conn.execute("SELECT 1 FROM locations WHERE name=? AND id<>?", (name, location_id)).fetchone():
+            raise ValueError("a location with that name already exists")
+        conn.execute("UPDATE locations SET name=?, notes=? WHERE id=?", (name, notes, location_id))
+
+
+def delete_location(location_id: int) -> None:
+    """Only an unused location can be deleted: no hogs, hutches or transfer history refer to it."""
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT COUNT(*) AS c FROM locations").fetchone()["c"] <= 1:
+            raise ValueError("the last location can't be deleted")
+        used = conn.execute(
+            """SELECT EXISTS(SELECT 1 FROM hedgehogs WHERE location_id=:l)
+                   OR EXISTS(SELECT 1 FROM hutches WHERE location_id=:l)
+                   OR EXISTS(SELECT 1 FROM transfers WHERE from_location_id=:l OR to_location_id=:l) AS u""",
+            {"l": location_id},
+        ).fetchone()["u"]
+        if used:
+            raise ValueError("only a location with no hogs, hutches or transfer history can be deleted")
+        conn.execute("DELETE FROM locations WHERE id=?", (location_id,))
+
+
+# ---------- hutches ----------
+def create_hutch(label: str, notes: str = None, location_id: int = None) -> int:
+    with db() as conn:
+        if location_id is None:
+            location_id = default_location_id(conn)
+        row = conn.execute("SELECT id FROM hutches WHERE label=? AND location_id=?", (label, location_id)).fetchone()
         if row:
             raise ValueError("hutch label already exists")
         cur = conn.execute(
-            "INSERT INTO hutches (label, notes, created_at) VALUES (?, ?, ?)",
-            (label, notes, now_iso()),
+            "INSERT INTO hutches (label, notes, created_at, location_id) VALUES (?, ?, ?, ?)",
+            (label, notes, now_iso(), location_id),
         )
         return cur.lastrowid
 
 
-def list_hutches() -> list[dict]:
+def list_hutches(location_id: int = None) -> list[dict]:
+    """Hutches at one location, or every hutch when location_id is None."""
     with db() as conn:
-        rows = conn.execute("SELECT * FROM hutches ORDER BY label").fetchall()
+        if location_id is None:
+            rows = conn.execute("SELECT * FROM hutches ORDER BY label").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM hutches WHERE location_id=? ORDER BY label", (location_id,)).fetchall()
         return [_row_to_dict(r) for r in rows]
 
 
@@ -105,12 +200,13 @@ def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> 
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         tag = data.get("tag") or next_tag(conn)
+        location_id = data.get("location_id") or default_location_id(conn)
         cur = conn.execute(
             """INSERT INTO hedgehogs
             (tag, name, intake_date, found_location, finder_name, finder_contact, reason,
              sex, age_class, intake_weight_g, hutch_id, status, outcome_date, release_site,
-             photo_path, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             photo_path, created_at, updated_at, location_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 tag,
                 data.get("name"),
@@ -129,6 +225,7 @@ def create_hedgehog(data: dict, photo_path: str = None, by_user: str = None) -> 
                 photo_path,
                 now,
                 now,
+                location_id,
             ),
         )
         hog_id = cur.lastrowid
@@ -155,8 +252,11 @@ def get_hedgehog(hog_id: int):
     return _enrich(hog, datetime.date.today(), settings.weigh_overdue_days)
 
 
-def _filters(status, search):
+def _filters(status, search, location_id=None):
     conds, params = [], []
+    if location_id is not None:
+        conds.append("h.location_id=?")
+        params.append(location_id)
     if status and status != "all":
         conds.append("h.status=?")
         params.append(status)
@@ -167,8 +267,8 @@ def _filters(status, search):
     return (" WHERE " + " AND ".join(conds)) if conds else "", params
 
 
-def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None) -> list[dict]:
-    where, params = _filters(status, search)
+def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = None, location_id: int = None) -> list[dict]:
+    where, params = _filters(status, search, location_id)
     q = _HOG_SELECT + where + " ORDER BY h.intake_date DESC, h.id DESC"
     if limit:
         q += " LIMIT ?"
@@ -179,18 +279,21 @@ def list_hedgehogs(status: str = "in_care", search: str = None, limit: int = Non
     return [_enrich(_row_to_dict(r), today_d, overdue) for r in rows]
 
 
-def count_hedgehogs(status: str = "in_care", search: str = None) -> int:
-    where, params = _filters(status, search)
+def count_hedgehogs(status: str = "in_care", search: str = None, location_id: int = None) -> int:
+    where, params = _filters(status, search, location_id)
     with db() as conn:
         return conn.execute("SELECT COUNT(*) AS c FROM hedgehogs h" + where, params).fetchone()["c"]
 
 
-def list_in_care_brief() -> list[dict]:
+def list_in_care_brief(location_id: int = None) -> list[dict]:
     """id/tag/name of hogs in care - for <select> menus; avoids the weight lookups entirely."""
+    q = "SELECT id, tag, name FROM hedgehogs WHERE status='in_care'"
+    params = []
+    if location_id is not None:
+        q += " AND location_id=?"
+        params.append(location_id)
     with db() as conn:
-        rows = conn.execute(
-            "SELECT id, tag, name FROM hedgehogs WHERE status='in_care' ORDER BY intake_date DESC, id DESC"
-        ).fetchall()
+        rows = conn.execute(q + " ORDER BY intake_date DESC, id DESC", params).fetchall()
     return [_row_to_dict(r) for r in rows]
 
 
@@ -469,9 +572,12 @@ def archive_years() -> list[int]:
     return list(range(min_year, current_year + 2))
 
 
-def _archive_where(search, year):
+def _archive_where(search, year, location_id=None):
     conds = ["h.status IN ('archived','transferred','died')"]
     params = []
+    if location_id is not None:
+        conds.append("h.location_id=?")
+        params.append(location_id)
     if search:
         conds.append("(h.name LIKE ? OR h.tag LIKE ? OR h.outcome_date LIKE ? OR h.intake_date LIKE ?)")
         like = f"%{search}%"
@@ -482,8 +588,8 @@ def _archive_where(search, year):
     return " WHERE " + " AND ".join(conds), params
 
 
-def archive_hogs(search: str = None, year: int = None, limit: int = None, offset: int = 0) -> list[dict]:
-    where, params = _archive_where(search, year)
+def archive_hogs(search: str = None, year: int = None, limit: int = None, offset: int = 0, location_id: int = None) -> list[dict]:
+    where, params = _archive_where(search, year, location_id)
     q = _HOG_SELECT + where + " ORDER BY h.outcome_date DESC, h.id DESC"
     if limit:
         q += " LIMIT ? OFFSET ?"
@@ -492,17 +598,20 @@ def archive_hogs(search: str = None, year: int = None, limit: int = None, offset
         return [_row_to_dict(r) for r in conn.execute(q, params).fetchall()]
 
 
-def count_archive(search: str = None, year: int = None) -> int:
-    where, params = _archive_where(search, year)
+def count_archive(search: str = None, year: int = None, location_id: int = None) -> int:
+    where, params = _archive_where(search, year, location_id)
     with db() as conn:
         return conn.execute("SELECT COUNT(*) AS c FROM hedgehogs h" + where, params).fetchone()["c"]
 
 
-def season_stats(year: int = None) -> dict:
+def season_stats(year: int = None, location_id: int = None) -> dict:
+    """Outcomes for hogs admitted in `year`. With location_id, only hogs whose record is now held by
+    that location (a hog transferred in counts where it ended up, not where it was admitted)."""
     if year is None:
         year = datetime.date.today().year
     lo = f"{year}-01-01"
     hi = f"{year+1}-01-01"
+    loc_cond, loc_params = ("", ()) if location_id is None else (" AND location_id = ?", (location_id,))
     with db() as conn:
         row = conn.execute(
             """SELECT
@@ -513,8 +622,8 @@ def season_stats(year: int = None) -> dict:
               AVG(CASE WHEN status IN ('released','archived') AND outcome_date IS NOT NULL
                        THEN julianday(outcome_date) - julianday(intake_date) END) AS avg_stay
             FROM hedgehogs
-            WHERE intake_date >= ? AND intake_date < ?""",
-            (lo, hi),
+            WHERE intake_date >= ? AND intake_date < ?""" + loc_cond,
+            (lo, hi) + loc_params,
         ).fetchone()
     total = row["admissions"] or 0
     released = row["released"] or 0
@@ -548,14 +657,14 @@ def export_csv() -> str:
     writer = _SafeWriter(buf)
     writer.writerow(["tag", "name", "intake_date", "found_location", "finder_name", "finder_contact",
                      "reason", "sex", "age_class", "intake_weight_g", "hutch", "status",
-                     "outcome_date", "release_site", "latest_weight_g", "days_in_care"])
+                     "outcome_date", "release_site", "latest_weight_g", "days_in_care", "location"])
     hogs = list_hedgehogs(status="all")
     for h in hogs:
         writer.writerow([
             h["tag"], h["name"], h["intake_date"], h["found_location"], h["finder_name"],
             h["finder_contact"], h["reason"], h["sex"], h["age_class"], h["intake_weight_g"],
             h.get("hutch_label"), h["status"], h["outcome_date"], h["release_site"],
-            h.get("latest_weight"), h.get("days_in_care"),
+            h.get("latest_weight"), h.get("days_in_care"), h.get("location_name"),
         ])
     writer.writerow([])
     writer.writerow(["--- WEIGHTS ---"])
@@ -568,6 +677,20 @@ def export_csv() -> str:
         ).fetchall()
         for r in rows:
             writer.writerow([r["tag"], r["weighed_at"], r["grams"], r["note"], r["by_user"]])
+    writer.writerow([])
+    writer.writerow(["--- TRANSFERS ---"])
+    writer.writerow(["tag", "from", "to", "status", "reason", "requested_at", "requested_by", "resolved_at", "resolved_by"])
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT h.tag, lf.name AS from_name, lt.name AS to_name, t.status, t.reason,
+                      t.requested_at, t.requested_by, t.resolved_at, t.resolved_by
+               FROM transfers t JOIN hedgehogs h ON h.id=t.hedgehog_id
+               JOIN locations lf ON lf.id=t.from_location_id JOIN locations lt ON lt.id=t.to_location_id
+               ORDER BY h.tag, t.requested_at, t.id"""
+        ).fetchall()
+        for r in rows:
+            writer.writerow([r["tag"], r["from_name"], r["to_name"], r["status"], r["reason"],
+                             r["requested_at"], r["requested_by"], r["resolved_at"], r["resolved_by"]])
     writer.writerow([])
     writer.writerow(["--- CARE NOTES ---"])
     writer.writerow(["tag", "noted_at", "type", "text", "by_user"])
@@ -588,3 +711,127 @@ def get_target_weight() -> float:
 
 def get_overwinter_threshold() -> float:
     return float(settings.overwinter_weight_threshold_g)
+
+
+# ---------- transfers between locations ----------
+_TRANSFER_SELECT = """
+SELECT t.*, h.tag, h.name, h.status AS hog_status, h.location_id AS hog_location_id, h.photo_path,
+       lf.name AS from_name, lt.name AS to_name
+FROM transfers t
+JOIN hedgehogs h ON h.id = t.hedgehog_id
+JOIN locations lf ON lf.id = t.from_location_id
+JOIN locations lt ON lt.id = t.to_location_id
+"""
+
+
+def get_transfer(transfer_id: int):
+    with db() as conn:
+        return _row_to_dict(conn.execute(_TRANSFER_SELECT + " WHERE t.id=?", (transfer_id,)).fetchone())
+
+
+def request_transfer(hog_id: int, to_location_id: int, reason: str = None, by_user: str = None) -> int:
+    """Start moving a hog to another location. It stays where it is (and editable there) until the
+    receiving location accepts."""
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        hog = conn.execute("SELECT id, status, location_id FROM hedgehogs WHERE id=?", (hog_id,)).fetchone()
+        if not hog:
+            raise ValueError("hog not found")
+        if hog["status"] != "in_care":
+            raise ValueError("only a hog that is in care can be transferred")
+        if not conn.execute("SELECT 1 FROM locations WHERE id=?", (to_location_id,)).fetchone():
+            raise ValueError("destination location not found")
+        if to_location_id == hog["location_id"]:
+            raise ValueError("the hog is already at that location")
+        if conn.execute("SELECT 1 FROM transfers WHERE hedgehog_id=? AND status='pending'", (hog_id,)).fetchone():
+            raise ValueError("this hog already has a transfer pending")
+        return conn.execute(
+            """INSERT INTO transfers (hedgehog_id, from_location_id, to_location_id, status, reason,
+                                      requested_by, requested_at)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?)""",
+            (hog_id, hog["location_id"], to_location_id, reason, by_user, now_iso()),
+        ).lastrowid
+
+
+def accept_transfer(transfer_id: int, by_user: str = None) -> int:
+    """Receiving location takes the hog: its record moves there and it leaves the old hutch.
+    Returns the hog id."""
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        t = conn.execute("SELECT * FROM transfers WHERE id=?", (transfer_id,)).fetchone()
+        if not t:
+            raise ValueError("transfer not found")
+        if t["status"] != "pending":
+            raise ValueError(f"this transfer is already {t['status']}")
+        hog = conn.execute("SELECT location_id FROM hedgehogs WHERE id=?", (t["hedgehog_id"],)).fetchone()
+        if not hog or hog["location_id"] != t["from_location_id"]:
+            raise ValueError("the hog is no longer at the sending location")
+        now = now_iso()
+        conn.execute("UPDATE hedgehogs SET location_id=?, hutch_id=NULL, updated_at=? WHERE id=?",
+                     (t["to_location_id"], now, t["hedgehog_id"]))
+        conn.execute("UPDATE transfers SET status='accepted', resolved_by=?, resolved_at=? WHERE id=?",
+                     (by_user, now, transfer_id))
+        return t["hedgehog_id"]
+
+
+def cancel_transfer(transfer_id: int, by_user: str = None) -> int:
+    """Withdrawn by the sender or declined by the receiver; the hog stays put. Returns the hog id."""
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        t = conn.execute("SELECT * FROM transfers WHERE id=?", (transfer_id,)).fetchone()
+        if not t:
+            raise ValueError("transfer not found")
+        if t["status"] != "pending":
+            raise ValueError(f"this transfer is already {t['status']}")
+        conn.execute("UPDATE transfers SET status='cancelled', resolved_by=?, resolved_at=? WHERE id=?",
+                     (by_user, now_iso(), transfer_id))
+        return t["hedgehog_id"]
+
+
+def has_pending_transfer(hog_id: int) -> bool:
+    with db() as conn:
+        return conn.execute("SELECT 1 FROM transfers WHERE hedgehog_id=? AND status='pending'", (hog_id,)).fetchone() is not None
+
+
+def list_hog_transfers(hog_id: int) -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(_TRANSFER_SELECT + " WHERE t.hedgehog_id=? ORDER BY t.requested_at, t.id", (hog_id,)).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def home_lists(location_id: int, search: str = None, released_limit: int = None) -> dict:
+    """Everything the home page shows for one location, on a single connection."""
+    today_d, overdue = datetime.date.today(), settings.weigh_overdue_days
+    with db() as conn:
+        def hogs(status, limit=None):
+            where, params = _filters(status, search, location_id)
+            q = _HOG_SELECT + where + " ORDER BY h.intake_date DESC, h.id DESC"
+            if limit:
+                q += " LIMIT ?"
+                params.append(limit)
+            return [_enrich(_row_to_dict(r), today_d, overdue) for r in conn.execute(q, params).fetchall()]
+
+        in_care = hogs("in_care")
+        released = hogs("released", released_limit)
+        if released_limit:
+            where, params = _filters("released", search, location_id)
+            released_total = conn.execute("SELECT COUNT(*) AS c FROM hedgehogs h" + where, params).fetchone()["c"]
+        else:
+            released_total = len(released)
+        incoming = [_row_to_dict(r) for r in conn.execute(
+            _TRANSFER_SELECT + " WHERE t.to_location_id=? AND t.status='pending' ORDER BY t.requested_at", (location_id,)
+        ).fetchall()]
+        # Hogs this location sent on that are now held elsewhere: one row per hog, latest transfer.
+        transferred_out = [_row_to_dict(r) for r in conn.execute(
+            """SELECT h.id, h.tag, h.name, h.status, h.outcome_date, h.photo_path,
+                      (SELECT name FROM locations WHERE id = h.location_id) AS location_name,
+                      MAX(t.resolved_at) AS transferred_at
+               FROM transfers t JOIN hedgehogs h ON h.id = t.hedgehog_id
+               WHERE t.from_location_id = ? AND t.status = 'accepted' AND h.location_id <> ?
+               GROUP BY h.id
+               ORDER BY transferred_at DESC
+               LIMIT 50""",
+            (location_id, location_id),
+        ).fetchall()]
+    return {"hogs": in_care, "released": released, "released_total": released_total,
+            "incoming": incoming, "transferred_out": transferred_out}
