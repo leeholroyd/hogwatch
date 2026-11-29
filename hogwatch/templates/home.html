@@ -24,7 +24,7 @@
   <div class="hog-body">
     <a class="hog-name" href="{{ root_path }}/hogs/{{ t.hedgehog_id }}">{{ t.name or t.tag }}</a>
     <div class="hog-sub">{{ t.tag }} · from {{ t.from_name }}</div>
-    <div class="hog-meta">Requested {{ t.requested_at[:10] }}{% if t.requested_by %} by {{ t.requested_by }}{% endif %}</div>
+    <div class="hog-meta">Requested {{ t.requested_at|when }}{% if t.requested_by %} by {{ t.requested_by }}{% endif %}</div>
     {% if t.reason %}<div class="hog-meta">{{ t.reason }}</div>{% endif %}
     <div class="hog-actions">
       <form method="post" action="{{ root_path }}/transfers/{{ t.id }}/accept">
@@ -41,9 +41,12 @@
 </div>
 {% endif %}
 
-<h2 class="section-title">In care <span class="count">{{ hogs|length }}</span></h2>
-{% if overdue_count %}
-<div class="flag">⚠ {{ overdue_count }} hog(s) not weighed in the last {{ weigh_overdue_days }} days</div>
+<h2 class="section-title">In care <span class="count">{{ in_care_total }}</span></h2>
+{% if overdue_only %}
+<div class="flag">Showing the {{ overdue_count }} hog{{ '' if overdue_count == 1 else 's' }} not weighed in the last {{ weigh_overdue_days }} days.
+  <a href="{{ root_path }}/{% if q %}?q={{ q|urlencode }}{% endif %}">Show all in care</a></div>
+{% elif overdue_count %}
+<a class="flag flag-link" href="{{ root_path }}/?overdue=1{% if q %}&q={{ q|urlencode }}{% endif %}">⚠ {{ overdue_count }} hog{{ '' if overdue_count == 1 else 's' }} not weighed in the last {{ weigh_overdue_days }} days <span>Show only these →</span></a>
 {% endif %}
 <div class="hog-grid">
 {% for hog in hogs %}
@@ -58,11 +61,9 @@
         <span class="weight-change {{ 'pos' if hog.weight_change>=0 else 'neg' }}">{{ '+' if hog.weight_change>=0 else '' }}{{ hog.weight_change|grams }}</span>
       {% endif %}
     </div>
-    {% if hog.weigh_overdue or hog.pending_transfer_id %}
-    <div class="hog-badges">
-      {% if hog.weigh_overdue %}<span class="badge overdue">weigh overdue</span>{% endif %}
-      {% if hog.pending_transfer_id %}<span class="badge transfer">→ {{ hog.pending_to_name }}</span>{% endif %}
-    </div>
+    <div class="hog-meta{% if hog.weigh_overdue %} overdue-text{% endif %}">Weighed {{ hog.latest_weighed_at|ago }}</div>
+    {% if hog.pending_transfer_id %}
+    <div class="hog-badges"><span class="badge transfer">→ {{ hog.pending_to_name }}</span></div>
     {% endif %}
   </div>
   <a class="btn sm hog-cta" href="{{ root_path }}/weigh?hog_id={{ hog.id }}">Weigh</a>
@@ -80,7 +81,7 @@
   {{ thumb(hog.id, hog.name, hog.tag, hog.photo_path) }}
   <div class="hog-body">
     <a class="hog-name" href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a>
-    <div class="hog-sub">{{ hog.tag }} · released <span class="nowrap">{{ hog.outcome_date or "" }}</span></div>
+    <div class="hog-sub">{{ hog.tag }} · released <span class="nowrap">{{ hog.outcome_date|day }}</span></div>
     <div class="hog-weight">{{ hog.latest_weight|grams }}</div>
   </div>
   <form class="hog-cta" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
@@ -106,7 +107,7 @@
   <div class="hog-body">
     <a class="hog-name" href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a>
     <div class="hog-sub">{{ hog.tag }} · now at {{ hog.location_name }}</div>
-    <div class="hog-meta">Moved {{ (hog.transferred_at or '')[:10] }}</div>
+    <div class="hog-meta">Moved {{ hog.transferred_at|day }}</div>
     <div class="hog-badges"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span></div>
   </div>
 </div>

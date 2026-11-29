@@ -156,6 +156,57 @@ def _grams(value):
 templates.env.filters["grams"] = _grams
 
 
+def _parse_day(value):
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _day(value):
+    """'2026-10-18' -> '18 Oct' this year, '18 Oct 2025' otherwise. Unparseable values pass through."""
+    d = _parse_day(value)
+    if d is None:
+        return value or "—"
+    fmt = f"{d.day} {d:%b}"
+    return fmt if d.year == datetime.date.today().year else f"{fmt} {d.year}"
+
+
+def _when(value):
+    """Timestamp -> '18 Oct 09:00'. Stored UTC ('...Z') values are shown in the server's local time;
+    times typed into the form (no zone) are shown as entered. A bare date shows as a day."""
+    if not value:
+        return "—"
+    text = str(value)
+    if len(text) <= 10:
+        return _day(text)
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return f"{_day(dt.date().isoformat())} {dt:%H:%M}"
+
+
+def _ago(value):
+    """Days since a date: 'today', 'yesterday', '3 days ago'."""
+    d = _parse_day(value)
+    if d is None:
+        return "never"
+    n = (datetime.date.today() - d).days
+    if n <= 0:
+        return "today"
+    if n == 1:
+        return "yesterday"
+    return f"{n} days ago"
+
+
+templates.env.filters["day"] = _day
+templates.env.filters["when"] = _when
+templates.env.filters["ago"] = _ago
+
+
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
     import html as _html
@@ -378,12 +429,18 @@ def healthz():
 
 # ---------- home ----------
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, q: str = "", all_released: int = 0):
+def home(request: Request, q: str = "", all_released: int = 0, overdue: int = 0):
     limit = None if all_released else RELEASED_PAGE
     data = models.home_lists(current_location_id(request), search=q or None, released_limit=limit)
-    overdue = [h for h in data["hogs"] if h.get("weigh_overdue")]
+    # overdue first, otherwise newest intake first (sort is stable)
+    data["hogs"].sort(key=lambda h: not h.get("weigh_overdue"))
+    overdue_count = sum(1 for h in data["hogs"] if h.get("weigh_overdue"))
+    in_care_total = len(data["hogs"])
+    if overdue:
+        data["hogs"] = [h for h in data["hogs"] if h.get("weigh_overdue")]
     return templates.TemplateResponse(request, "home.html", ctx(
-        request, q=q, overdue_count=len(overdue), weigh_overdue_days=models.settings_weigh_overdue(), **data))
+        request, q=q, overdue_count=overdue_count, overdue_only=bool(overdue), in_care_total=in_care_total,
+        weigh_overdue_days=models.settings_weigh_overdue(), **data))
 
 
 # ---------- intake ----------
@@ -484,7 +541,7 @@ def hog_detail(request: Request, hog_id: int):
     editable = hog["location_id"] == here
     pending = next((t for t in transfers if t["status"] == "pending"), None)
     events = []
-    events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({hog['intake_weight_g']}g)"})
+    events.append({"date": hog["intake_date"], "type": "intake", "text": f"Intake ({_grams(hog['intake_weight_g'])})"})
     for ph in photos:
         events.append({"date": ph["taken_at"], "type": "photo", "text": "Photo added", "path": ph["path"]})
     for t in transfers:

@@ -25,10 +25,10 @@
 </div>{% endif %}
 {% for hog in hogs %}
 <div class="card">
-  <h2>{{ hog.name or hog.tag }} <small>{{ hog.tag }}</small></h2>
-  <div>Status: {{ hog.status }} · Outcome: {{ hog.outcome_date }} · {{ hog.release_site or '' }}</div>
+  <h2><a href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a> <small>{{ hog.tag }}</small></h2>
+  <div>Status: {{ hog.status }} · Outcome: {{ hog.outcome_date|day }}{% if hog.release_site %} · {{ hog.release_site }}{% endif %}</div>
   {% if locations|length > 1 %}<div>Location: {{ hog.location_name }}</div>{% endif %}
-  <div>Intake: {{ hog.intake_date }} · Latest weight: {{ hog.latest_weight or '—' }}g</div>
+  <div>Intake: {{ hog.intake_date|day }} · Latest weight: {{ hog.latest_weight|grams }}</div>
 </div>
 {% else %}
 <div class="card">No archived hogs.</div>

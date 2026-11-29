@@ -1,8 +1,8 @@
 {% if weights %}
+{% set W = 480 %}{% set X0 = 12 %}{% set X1 = 468 %}{% set Y0 = 16 %}{% set Y1 = 146 %}
 {% set vals = [] %}{% for w in weights %}{% set _ = vals.append(w.grams) %}{% endfor %}
 {% set minv = vals|min %}{% set maxv = vals|max %}
 {% if minv == maxv %}{% set minv = minv - 1 %}{% set maxv = maxv + 1 %}{% endif %}
-{% set target = target %}
 {% set tmin = minv if minv < target else target %}
 {% set tmax = maxv if maxv > target else target %}
 {% if overwinter < tmin %}{% set tmin = overwinter %}{% endif %}
@@ -11,54 +11,54 @@
 {% set ords = [] %}{% for w in weights %}{% set _ = ords.append(w.weighed_at|ordinal) %}{% endfor %}
 {% set minord = ords|min %}{% set maxord = ords|max %}
 {% if minord == maxord %}{% set minord = minord - 1 %}{% set maxord = maxord + 1 %}{% endif %}
+{% macro px(w) %}{{ '%.1f'|format(X0 + (w.weighed_at|ordinal - minord)/(maxord - minord)*(X1 - X0)) }}{% endmacro %}
+{% macro py(g) %}{{ '%.1f'|format(Y1 - (g - tmin)/(tmax - tmin)*(Y1 - Y0)) }}{% endmacro %}
 {% set points = [] %}
-{% for w in weights %}
-  {% set x = 10 + (w.weighed_at|ordinal - minord)/(maxord - minord)*280 %}
-  {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
-  {% set _ = points.append('%.1f,%.1f'|format(x,y)) %}
-{% endfor %}
+{% for w in weights %}{% set _ = points.append(px(w) ~ ',' ~ py(w.grams)) %}{% endfor %}
 <div class="chart-wrap">
-  <svg class="chart" viewBox="0 0 300 175" xmlns="http://www.w3.org/2000/svg">
-    <line x1="10" y1="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" stroke="#2e7d32" stroke-dasharray="4" />
-    <text x="292" y="{{ 140 - (target - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#2e7d32">target</text>
-    <line x1="10" y1="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" x2="290" y2="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" stroke="#b26a00" stroke-dasharray="2" opacity=".6" />
-    <text x="292" y="{{ 140 - (overwinter - tmin)/(tmax-tmin)*120 }}" font-size="8" fill="#b26a00">overwinter</text>
+  <svg class="chart" viewBox="0 0 {{ W }} 172" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Weight over time">
+    <line x1="{{ X0 }}" y1="{{ py(target) }}" x2="{{ X1 }}" y2="{{ py(target) }}" stroke="#2e7d32" stroke-dasharray="4" />
+    <text x="{{ X1 }}" y="{{ py(target)|float - 3 }}" font-size="11" fill="#2e7d32" text-anchor="end">target {{ target|grams }}</text>
+    <line x1="{{ X0 }}" y1="{{ py(overwinter) }}" x2="{{ X1 }}" y2="{{ py(overwinter) }}" stroke="#b26a00" stroke-dasharray="2" opacity=".6" />
+    <text x="{{ X1 }}" y="{{ py(overwinter)|float - 3 }}" font-size="11" fill="#b26a00" text-anchor="end">overwinter {{ overwinter|grams }}</text>
     <polyline fill="none" stroke="#1976d2" stroke-width="2" points="{{ points|join(' ') }}" />
     {% for w in weights %}
-      {% set x = 10 + (w.weighed_at|ordinal - minord)/(maxord - minord)*280 %}
-      {% set y = 140 - (w.grams - tmin)/(tmax - tmin)*120 %}
-      <circle cx="{{ x }}" cy="{{ y }}" r="4" fill="#1976d2" stroke="#fff" stroke-width="1.5">
-        <title>{{ w.weighed_at }}: {{ w.grams }}g{% if w.note %} — {{ w.note }}{% endif %}</title>
+      <circle cx="{{ px(w) }}" cy="{{ py(w.grams) }}" r="4.5" fill="#1976d2" stroke="#fff" stroke-width="1.5">
+        <title>{{ w.weighed_at|day }}: {{ w.grams|grams }}{% if w.note %} — {{ w.note }}{% endif %}</title>
       </circle>
     {% endfor %}
-    <text x="10" y="162" font-size="8" fill="#666">{{ weights[0].weighed_at }}</text>
-    <text x="290" y="162" font-size="8" fill="#666" text-anchor="end">{{ weights[-1].weighed_at }}</text>
+    <text x="{{ X0 }}" y="166" font-size="11" fill="#666">{{ weights[0].weighed_at|day }}</text>
+    <text x="{{ X1 }}" y="166" font-size="11" fill="#666" text-anchor="end">{{ weights[-1].weighed_at|day }}</text>
   </svg>
 </div>
-<div style="margin-top:6px; font-size:.85rem; color:var(--muted);">Target: {{ target }}g · Overwinter: {{ overwinter }}g</div>
 {% else %}
 <div class="empty">No weights yet.</div>
 {% endif %}
 
-<table>
-  <thead><tr><th>Date</th><th>Grams</th><th>Note</th><th></th></tr></thead>
+{% if weights %}
+<table class="weights-table">
+  <thead><tr><th>Date</th><th>Weight</th><th>Change</th><th>Note</th>{% if editable %}<th></th>{% endif %}</tr></thead>
   <tbody>
   {% for w in weights|reverse %}
+  {% set i = weights|length - loop.index %}
+  {% set delta = (w.grams - weights[i - 1].grams) if i > 0 else none %}
   <tr>
-    <td>{{ w.weighed_at }}</td>
-    <td>{{ w.grams }}</td>
+    <td class="nowrap">{{ w.weighed_at|day }}</td>
+    <td class="nowrap"><strong>{{ w.grams|grams }}</strong></td>
+    <td class="nowrap">{% if delta is not none %}<span class="weight-change {{ 'pos' if delta >= 0 else 'neg' }}">{{ '+' if delta >= 0 else '' }}{{ delta|grams }}</span>{% endif %}</td>
     <td>{{ w.note or '' }}</td>
-    <td style="white-space:nowrap;">
-      {% if editable %}
+    {% if editable %}
+    <td class="row-actions">
       <a class="btn sm ghost" href="{{ root_path }}/weights/{{ w.id }}/edit">Edit</a>
       {% if w.note != 'intake weight' %}
-      <form method="post" action="{{ root_path }}/weights/{{ w.id }}/delete" hx-post="{{ root_path }}/partials/weights/{{ w.id }}/delete" hx-target="#weight-section" hx-swap="innerHTML" style="display:inline;">
-        <button class="btn sm danger" type="submit">Delete</button>
+      <form method="post" action="{{ root_path }}/weights/{{ w.id }}/delete" hx-post="{{ root_path }}/partials/weights/{{ w.id }}/delete" hx-target="#weight-section" hx-swap="innerHTML" hx-confirm="Delete this weight?">
+        <button class="btn sm danger" type="submit" aria-label="Delete weight">×</button>
       </form>
       {% endif %}
-      {% endif %}
     </td>
+    {% endif %}
   </tr>
   {% endfor %}
   </tbody>
 </table>
+{% endif %}

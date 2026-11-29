@@ -1,36 +1,58 @@
 {% extends "base.html" %}
 {% block title %}Hutches — hogwatch{% endblock %}
-{% block content %}
-<h1>Hutches{% if locations|length > 1 %} <small style="color:var(--muted);font-weight:400;">at {{ current_location.name }}</small>{% endif %}</h1>
-<div class="grid">
-{% for h in hutches %}
-  <div class="card">
-    <h2>{{ h.label }}</h2>
-    <div>{{ h.notes or '' }}</div>
-    {% for o in h.occupants %}
-      <div>{{ o.tag }} {{ o.name or '' }} ({{ o.latest_weight or '?' }}g)</div>
-    {% else %}
-      <div><em>empty</em></div>
-    {% endfor %}
+{% block main_class %}wide{% endblock %}
+
+{% macro occupant(o) -%}
+<li class="occupant">
+  <a class="occ-thumb" href="{{ root_path }}/hogs/{{ o.id }}" tabindex="-1" aria-hidden="true">
+    {%- if o.photo_path %}<img src="{{ root_path }}/photos/thumb_{{ o.photo_path }}" loading="lazy" decoding="async" alt="">
+    {%- else %}<span>{{ (o.name or o.tag)[:1]|upper }}</span>{% endif -%}
+  </a>
+  <div class="occ-body">
+    <a class="occ-name" href="{{ root_path }}/hogs/{{ o.id }}">{{ o.name or o.tag }}</a>
+    <div class="hog-meta nowrap">{{ o.tag }} · {{ o.latest_weight|grams }}</div>
+    {% if o.weigh_overdue %}<div class="hog-meta overdue-text">Weigh overdue</div>{% endif %}
   </div>
-{% endfor %}
+  <form class="occ-move" method="post" action="{{ root_path }}/hutches/move">
+    <input type="hidden" name="hog_id" value="{{ o.id }}">
+    <label class="visually-hidden" for="move-{{ o.id }}">Move {{ o.name or o.tag }} to</label>
+    <select id="move-{{ o.id }}" name="hutch_id" onchange="this.form.submit()">
+      <option value="" {% if not o.hutch_id %}selected{% endif %}>Unhoused</option>
+      {% for h in hutches %}
+      <option value="{{ h.id }}" {% if o.hutch_id == h.id %}selected{% endif %}>{{ h.label }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button class="btn sm" type="submit">Move</button></noscript>
+  </form>
+</li>
+{%- endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <h1>Hutches{% if locations|length > 1 %} <small>at {{ current_location.name }}</small>{% endif %}</h1>
+  <a class="btn sm secondary" href="{{ root_path }}/hutches/manage">Manage hutches</a>
 </div>
-<h2>Move hog</h2>
-<form method="post" action="{{ root_path }}/hutches/move">
-  <label>Hog</label>
-  <select name="hog_id">
-    {% for h in unhoused + (hutches|sum(attribute='occupants', start=[])) %}
-    <option value="{{ h.id }}">{{ h.tag }} {{ h.name or '' }}</option>
-    {% endfor %}
-  </select>
-  <label>To hutch</label>
-  <select name="hutch_id">
-    <option value="">— unhoused —</option>
-    {% for h in hutches %}
-    <option value="{{ h.id }}">{{ h.label }}</option>
-    {% endfor %}
-  </select>
-  <button class="btn" type="submit">Move</button>
-</form>
-<div style="margin-top:12px;"><a class="btn secondary" href="{{ root_path }}/hutches/manage">Manage hutches</a></div>
+<p class="hint">Use the menu next to a hog to move it to another hutch.</p>
+
+<div class="hutch-board">
+  {% if unhoused %}
+  <section class="card hutch unhoused">
+    <h2>Unhoused <span class="count">{{ unhoused|length }}</span></h2>
+    <ul class="occupants">{% for o in unhoused %}{{ occupant(o) }}{% endfor %}</ul>
+  </section>
+  {% endif %}
+  {% for h in hutches %}
+  <section class="card hutch{% if not h.occupants %} empty-hutch{% endif %}">
+    <h2>{{ h.label }} <span class="count">{{ h.occupants|length }}</span></h2>
+    {% if h.notes %}<div class="hog-meta">{{ h.notes }}</div>{% endif %}
+    {% if h.occupants %}
+    <ul class="occupants">{% for o in h.occupants %}{{ occupant(o) }}{% endfor %}</ul>
+    {% else %}
+    <div class="hint">Empty</div>
+    {% endif %}
+  </section>
+  {% else %}
+  <div class="card empty">No hutches yet. <a href="{{ root_path }}/hutches/manage">Add one</a>.</div>
+  {% endfor %}
+</div>
 {% endblock %}
