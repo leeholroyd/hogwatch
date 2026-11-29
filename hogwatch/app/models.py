@@ -30,6 +30,7 @@ SELECT h.*,
   (SELECT t.to_location_id FROM transfers t WHERE t.hedgehog_id = h.id AND t.status = 'pending') AS pending_to_location_id,
   (SELECT l.name FROM transfers t JOIN locations l ON l.id = t.to_location_id
      WHERE t.hedgehog_id = h.id AND t.status = 'pending')       AS pending_to_name,
+  (SELECT MAX(s.seen_at) FROM sightings s WHERE s.hedgehog_id = h.id) AS last_seen_at,
   (SELECT grams      FROM weight_entries w WHERE w.hedgehog_id = h.id
      ORDER BY w.weighed_at DESC, w.id DESC LIMIT 1)            AS latest_weight,
   (SELECT weighed_at FROM weight_entries w WHERE w.hedgehog_id = h.id
@@ -692,6 +693,17 @@ def export_csv() -> str:
             writer.writerow([r["tag"], r["from_name"], r["to_name"], r["status"], r["reason"],
                              r["requested_at"], r["requested_by"], r["resolved_at"], r["resolved_by"]])
     writer.writerow([])
+    writer.writerow(["--- SIGHTINGS ---"])
+    writer.writerow(["tag", "seen_at", "place", "note", "by_user"])
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT h.tag, s.seen_at, s.place, s.note, s.by_user
+               FROM sightings s JOIN hedgehogs h ON h.id=s.hedgehog_id
+               ORDER BY h.tag, s.seen_at"""
+        ).fetchall()
+        for r in rows:
+            writer.writerow([r["tag"], r["seen_at"], r["place"], r["note"], r["by_user"]])
+    writer.writerow([])
     writer.writerow(["--- CARE NOTES ---"])
     writer.writerow(["tag", "noted_at", "type", "text", "by_user"])
     with db() as conn:
@@ -771,6 +783,9 @@ def accept_transfer(transfer_id: int, by_user: str = None) -> int:
                      (t["to_location_id"], now, t["hedgehog_id"]))
         conn.execute("UPDATE transfers SET status='accepted', resolved_by=?, resolved_at=? WHERE id=?",
                      (by_user, now, transfer_id))
+        # it's back with this location, so it is no longer a "transferred out" entry to hide here
+        conn.execute("DELETE FROM hidden_transfers WHERE location_id=? AND hedgehog_id=?",
+                     (t["to_location_id"], t["hedgehog_id"]))
         return t["hedgehog_id"]
 
 
@@ -799,7 +814,7 @@ def list_hog_transfers(hog_id: int) -> list[dict]:
     return [_row_to_dict(r) for r in rows]
 
 
-def home_lists(location_id: int, search: str = None, released_limit: int = None) -> dict:
+def home_lists(location_id: int, search: str = None, released_limit: int = None, show_hidden: bool = False) -> dict:
     """Everything the home page shows for one location, on a single connection."""
     today_d, overdue = datetime.date.today(), settings.weigh_overdue_days
     with db() as conn:
@@ -822,16 +837,98 @@ def home_lists(location_id: int, search: str = None, released_limit: int = None)
             _TRANSFER_SELECT + " WHERE t.to_location_id=? AND t.status='pending' ORDER BY t.requested_at", (location_id,)
         ).fetchall()]
         # Hogs this location sent on that are now held elsewhere: one row per hog, latest transfer.
-        transferred_out = [_row_to_dict(r) for r in conn.execute(
+        rows = [_row_to_dict(r) for r in conn.execute(
             """SELECT h.id, h.tag, h.name, h.status, h.outcome_date, h.photo_path,
                       (SELECT name FROM locations WHERE id = h.location_id) AS location_name,
-                      MAX(t.resolved_at) AS transferred_at
+                      MAX(t.resolved_at) AS transferred_at,
+                      EXISTS(SELECT 1 FROM hidden_transfers x
+                             WHERE x.location_id = ? AND x.hedgehog_id = h.id) AS hidden
                FROM transfers t JOIN hedgehogs h ON h.id = t.hedgehog_id
                WHERE t.from_location_id = ? AND t.status = 'accepted' AND h.location_id <> ?
                GROUP BY h.id
-               ORDER BY transferred_at DESC
-               LIMIT 50""",
-            (location_id, location_id),
+               ORDER BY transferred_at DESC""",
+            (location_id, location_id, location_id),
         ).fetchall()]
+    transferred_out = [r for r in rows if not r["hidden"]][:50]
+    hidden_out = [r for r in rows if r["hidden"]]
     return {"hogs": in_care, "released": released, "released_total": released_total,
-            "incoming": incoming, "transferred_out": transferred_out}
+            "incoming": incoming, "transferred_out": transferred_out,
+            "hidden_out": hidden_out if show_hidden else [], "hidden_count": len(hidden_out)}
+
+
+# ---------- hiding transferred-out hogs (per location) ----------
+def hide_transferred(location_id: int, hog_id: int, by_user: str = None) -> None:
+    with db() as conn:
+        hog = conn.execute("SELECT location_id FROM hedgehogs WHERE id=?", (hog_id,)).fetchone()
+        if not hog:
+            raise ValueError("hog not found")
+        sent = conn.execute(
+            "SELECT 1 FROM transfers WHERE hedgehog_id=? AND from_location_id=? AND status='accepted'",
+            (hog_id, location_id),
+        ).fetchone()
+        if not sent or hog["location_id"] == location_id:
+            raise ValueError("only a hog this location has transferred out can be hidden")
+        conn.execute(
+            "INSERT OR IGNORE INTO hidden_transfers (location_id, hedgehog_id, hidden_at, hidden_by) VALUES (?,?,?,?)",
+            (location_id, hog_id, now_iso(), by_user),
+        )
+
+
+def unhide_transferred(location_id: int, hog_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM hidden_transfers WHERE location_id=? AND hedgehog_id=?", (location_id, hog_id))
+
+
+# ---------- sightings of released hogs ----------
+SIGHTABLE_STATUS = ("released", "archived")
+
+
+def add_sighting(hog_id: int, seen_at: str = None, place: str = None, note: str = None, by_user: str = None) -> int:
+    if seen_at is None or seen_at == "":
+        seen_at = today()
+    try:
+        datetime.date.fromisoformat(seen_at)
+    except ValueError:
+        raise ValueError("invalid sighting date")
+    if seen_at > today():
+        raise ValueError("sighting date cannot be in the future")
+    with db() as conn:
+        hog = conn.execute("SELECT status, outcome_date FROM hedgehogs WHERE id=?", (hog_id,)).fetchone()
+        if not hog:
+            raise ValueError("hog not found")
+        if hog["status"] not in SIGHTABLE_STATUS:
+            raise ValueError("sightings can only be added for a released hog")
+        if hog["outcome_date"] and seen_at < hog["outcome_date"]:
+            raise ValueError("sighting date is before the release date")
+        return conn.execute(
+            "INSERT INTO sightings (hedgehog_id, seen_at, place, note, by_user, created_at) VALUES (?,?,?,?,?,?)",
+            (hog_id, seen_at, place, note, by_user, now_iso()),
+        ).lastrowid
+
+
+def hog_history(hog_id: int) -> tuple[list[dict], list[dict]]:
+    """(transfers, sightings) for the hog page, on one connection."""
+    with db() as conn:
+        transfers = conn.execute(_TRANSFER_SELECT + " WHERE t.hedgehog_id=? ORDER BY t.requested_at, t.id", (hog_id,)).fetchall()
+        sightings = conn.execute(
+            "SELECT * FROM sightings WHERE hedgehog_id=? ORDER BY seen_at DESC, id DESC", (hog_id,)
+        ).fetchall()
+    return [_row_to_dict(r) for r in transfers], [_row_to_dict(r) for r in sightings]
+
+
+def list_sightings(hog_id: int) -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM sightings WHERE hedgehog_id=? ORDER BY seen_at DESC, id DESC", (hog_id,)
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def get_sighting(sighting_id: int):
+    with db() as conn:
+        return _row_to_dict(conn.execute("SELECT * FROM sightings WHERE id=?", (sighting_id,)).fetchone())
+
+
+def delete_sighting(sighting_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM sightings WHERE id=?", (sighting_id,))

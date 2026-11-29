@@ -1,0 +1,12 @@
+<form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/sightings">
+  <input type="hidden" name="next" value="{{ next_path }}">
+  <div class="inline-form">
+    <div><label>Date seen</label>
+    <input type="date" name="seen_at" value="{{ today }}" max="{{ today }}" {% if hog.outcome_date and hog.outcome_date <= today %}min="{{ hog.outcome_date }}"{% endif %} required></div>
+    <div class="grow"><label>Where</label>
+    <input name="place" value="{{ hog.release_site or '' }}" placeholder="e.g. back garden, Oak St"></div>
+  </div>
+  <label>Note (optional)</label>
+  <input name="note" placeholder="Condition, behaviour, who reported it…">
+  <button class="btn sm" type="submit">Save sighting</button>
+</form>

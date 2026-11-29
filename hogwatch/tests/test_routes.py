@@ -92,18 +92,24 @@ def test_nonexistent_hutch_400():
     assert r.status_code == 400
 
 
+def _own_hog():
+    """A hog at the default location (where this cookie-less client works), not a hard-coded id."""
+    r = client.post("/hogs", data={"intake_date": "2025-03-01", "intake_weight_g": 300}, follow_redirects=False)
+    return int(r.headers["location"].rsplit("/", 1)[-1])
+
+
 def test_nan_weight_400():
-    r = client.post("/weigh", data={"hog_id": 1, "grams": "nan"}, follow_redirects=False)
+    r = client.post("/weigh", data={"hog_id": _own_hog(), "grams": "nan"}, follow_redirects=False)
     assert r.status_code == 400
 
 
 def test_inf_weight_400():
-    r = client.post("/weigh", data={"hog_id": 1, "grams": "inf"}, follow_redirects=False)
+    r = client.post("/weigh", data={"hog_id": _own_hog(), "grams": "inf"}, follow_redirects=False)
     assert r.status_code == 400
 
 
 def test_future_weigh_date_400():
     r = client.post("/weigh", data={
-        "hog_id": 1, "grams": 300, "weighed_at": "2099-01-01",
+        "hog_id": _own_hog(), "grams": 300, "weighed_at": "2099-01-01",
     }, follow_redirects=False)
     assert r.status_code == 400

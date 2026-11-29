@@ -83,10 +83,14 @@
     <a class="hog-name" href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a>
     <div class="hog-sub">{{ hog.tag }} · released <span class="nowrap">{{ hog.outcome_date|day }}</span></div>
     <div class="hog-weight">{{ hog.latest_weight|grams }}</div>
+    <div class="hog-meta">{% if hog.last_seen_at %}Last seen {{ hog.last_seen_at|ago }}{% else %}Not seen since release{% endif %}</div>
   </div>
-  <form class="hog-cta" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
-    <button class="btn sm ghost" type="submit">Archive</button>
-  </form>
+  <div class="hog-cta cta-stack">
+    <a class="btn sm" href="{{ root_path }}/hogs/{{ hog.id }}/sighting">Add sighting</a>
+    <form method="post" action="{{ root_path }}/hogs/{{ hog.id }}/archive">
+      <button class="btn sm ghost" type="submit">Archive</button>
+    </form>
+  </div>
 </div>
 {% endfor %}
 </div>
@@ -98,11 +102,8 @@
   <a href="{{ root_path }}/?all_released=1{% if q %}&q={{ q|urlencode }}{% endif %}">Show all</a></div>
 {% endif %}
 
-{% if transferred_out %}
-<h2 class="section-title">Transferred out <span class="count">{{ transferred_out|length }}</span></h2>
-<div class="hog-grid">
-{% for hog in transferred_out %}
-<div class="card hog-card">
+{% macro out_card(hog, hidden) -%}
+<div class="card hog-card{% if hidden %} hidden-card{% endif %}">
   {{ thumb(hog.id, hog.name, hog.tag, hog.photo_path) }}
   <div class="hog-body">
     <a class="hog-name" href="{{ root_path }}/hogs/{{ hog.id }}">{{ hog.name or hog.tag }}</a>
@@ -110,8 +111,27 @@
     <div class="hog-meta">Moved {{ hog.transferred_at|day }}</div>
     <div class="hog-badges"><span class="badge {{ hog.status }}">{{ hog.status|replace('_',' ') }}</span></div>
   </div>
+  <form class="hog-cta" method="post" action="{{ root_path }}/hogs/{{ hog.id }}/{{ 'unhide' if hidden else 'hide' }}">
+    <button class="btn sm ghost" type="submit" title="{{ 'Show it in Transferred out again' if hidden else 'Stop listing it here; ' ~ hog.location_name ~ ' is not affected' }}">{{ 'Unhide' if hidden else 'Hide' }}</button>
+  </form>
 </div>
-{% endfor %}
+{%- endmacro %}
+{% if transferred_out or hidden_count %}
+<h2 class="section-title">Transferred out <span class="count">{{ transferred_out|length }}</span></h2>
+<div class="hog-grid">
+{% for hog in transferred_out %}{{ out_card(hog, false) }}{% endfor %}
 </div>
+{% if not transferred_out %}<div class="card empty">Nothing to show — every transferred-out hog is hidden.</div>{% endif %}
+{% if hidden_count %}
+  {% if show_hidden %}
+  <h3 class="section-title sub">Hidden <span class="count">{{ hidden_count }}</span>
+    <a class="section-link" href="{{ root_path }}/{% if q %}?q={{ q|urlencode }}{% endif %}">Close</a></h3>
+  <div class="hog-grid">
+  {% for hog in hidden_out %}{{ out_card(hog, true) }}{% endfor %}
+  </div>
+  {% else %}
+  <a class="section-link" href="{{ root_path }}/?show_hidden=1{% if q %}&q={{ q|urlencode }}{% endif %}">Show hidden ({{ hidden_count }})</a>
+  {% endif %}
+{% endif %}
 {% endif %}
 {% endblock %}

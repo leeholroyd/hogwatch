@@ -180,6 +180,31 @@
     </div>
     {% endif %}
 
+    {% if can_sight or sightings %}
+    <div class="card order-sightings" id="sightings">
+      <h3>Sightings <span class="count">{{ sightings|length }}</span></h3>
+      <div class="hog-meta">{% if sightings %}Last seen {{ sightings[0].seen_at|ago }}{% else %}Not seen since release{% endif %}</div>
+      {% if editable and can_sight %}
+      <details class="reveal">
+        <summary class="btn sm">Add sighting</summary>
+        {% with next_path='' %}{% include "partials/sighting_form.html" %}{% endwith %}
+      </details>
+      {% endif %}
+      {% if sightings %}
+      <ul class="notes-list">
+        {% for s in sightings %}
+        <li>
+          <div class="note-head"><span class="note-type sighting">{{ s.place or 'Seen' }}</span>
+            <span class="note-meta">{{ s.seen_at|day }}{% if s.by_user %} · {{ s.by_user }}{% endif %}
+            {% if editable %}<form method="post" action="{{ root_path }}/sightings/{{ s.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this sighting?')"><button class="btn sm danger link-btn" type="submit" aria-label="Delete sighting">×</button></form>{% endif %}</span></div>
+          {% if s.note %}<div class="note-text">{{ s.note }}</div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <div class="card order-notes">
       <h3>Care notes</h3>
       {% if editable %}
@@ -212,7 +237,7 @@
       <ul class="timeline">
         {% for e in events %}
         <li>
-          <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died','transfer'] else 'in_care' }}">{{ e.type }}</span>
+          <span class="badge {{ e.type if e.type in ['in_care','released','archived','transferred','died','transfer','sighting'] else 'in_care' }}">{{ e.type }}</span>
           <span class="timeline-text">{{ e.text }}{% if e.path %} <img src="{{ root_path }}/photos/thumb_{{ e.path }}" loading="lazy" alt="photo">{% endif %}</span>
           <span class="timeline-date">{{ e.date|day }}</span>
         </li>

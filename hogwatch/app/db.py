@@ -93,6 +93,27 @@ CREATE TABLE IF NOT EXISTS transfers (
     resolved_at TEXT
 );
 
+-- A location no longer wants a hog it transferred out listed under "Transferred out".
+-- Purely a per-location view preference; the hog's record is untouched.
+CREATE TABLE IF NOT EXISTS hidden_transfers (
+    location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    hidden_at TEXT NOT NULL,
+    hidden_by TEXT,
+    PRIMARY KEY (location_id, hedgehog_id)
+);
+
+-- A released hog seen again in the wild.
+CREATE TABLE IF NOT EXISTS sightings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedgehog_id INTEGER NOT NULL REFERENCES hedgehogs(id) ON DELETE CASCADE,
+    seen_at TEXT NOT NULL,
+    place TEXT,
+    note TEXT,
+    by_user TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     target_release_weight_g REAL NOT NULL,
@@ -115,6 +136,7 @@ CREATE INDEX IF NOT EXISTS idx_hutches_loc ON hutches(location_id);
 CREATE INDEX IF NOT EXISTS idx_transfers_hog ON transfers(hedgehog_id, status);
 CREATE INDEX IF NOT EXISTS idx_transfers_from ON transfers(from_location_id, status);
 CREATE INDEX IF NOT EXISTS idx_transfers_to ON transfers(to_location_id, status);
+CREATE INDEX IF NOT EXISTS idx_sightings_hog ON sightings(hedgehog_id, seen_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_one_pending ON transfers(hedgehog_id) WHERE status = 'pending';
 """
 

@@ -341,3 +341,17 @@ details.reveal[open] > summary { margin-bottom: 10px; }
   .order-photos { order: 4; } .order-timeline { order: 5; }
   .weights-table td:nth-child(4), .weights-table th:nth-child(4) { display: none; } /* note: shown in chart tooltip */
 }
+
+/* ---------- sightings / hidden transfers ---------- */
+.badge.sighting { background: #e0f2f1; color: #00695c; }
+.note-type.sighting { color: #00695c; }
+.order-sightings { order: 2; }
+@media (max-width: 899px) { .order-sightings { order: 2; } .order-weight { order: 3; } }
+.cta-stack { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.cta-stack form { margin: 0; }
+.cta-stack .btn { width: 100%; }
+.section-link { display: inline-block; margin: 4px 0 8px; font-size: .9rem; font-weight: 600; color: var(--accent); }
+.section-title.sub { font-size: 1rem; color: var(--muted); }
+.section-title .section-link { margin: 0 0 0 auto; font-size: .85rem; }
+.hidden-card { opacity: .7; }
+.link-btn { padding: 0 6px !important; min-height: 22px !important; margin-left: 6px; }
