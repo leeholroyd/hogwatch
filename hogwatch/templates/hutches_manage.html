@@ -18,8 +18,18 @@
     <td>{{ h.notes or '' }}</td>
     <td>
       <form method="post" action="{{ root_path }}/hutches/{{ h.id }}/delete" style="display:inline">
-        <button class="btn danger" type="submit">Delete</button>
+        <button class="btn sm danger" type="submit">Delete</button>
       </form>
+      <details class="reveal">
+        <summary class="btn sm ghost">Rename</summary>
+        <form method="post" action="{{ root_path }}/hutches/{{ h.id }}">
+          <label>Label</label>
+          <input name="label" value="{{ h.label }}" required>
+          <label>Notes</label>
+          <input name="notes" value="{{ h.notes or '' }}">
+          <button class="btn sm" type="submit">Save</button>
+        </form>
+      </details>
     </td>
   </tr>
   {% endfor %}
