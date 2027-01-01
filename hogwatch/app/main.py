@@ -123,7 +123,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="hogwatch", version="0.2.1", lifespan=lifespan)
+app = FastAPI(title="hogwatch", version="0.2.2", lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -867,6 +867,17 @@ def move_hog(request: Request, hog_id: int = Form(...), hutch_id: Optional[str] 
     require_here(request, models.get_hedgehog_row(hog_id))
     models.move_hog(hog_id, hutch_id)
     return RedirectResponse(url=u(request, "/hutches"), status_code=303)
+
+
+# Declared after /hutches/move, which this pattern would otherwise swallow.
+@app.post("/hutches/{hutch_id}")
+def update_hutch(request: Request, hutch_id: int, label: str = Form(...), notes: str = Form("")):
+    _require_hutch_here(request, hutch_id)
+    try:
+        models.update_hutch(hutch_id, label, notes.strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=u(request, "/hutches/manage"), status_code=303)
 
 
 # ---------- archive ----------

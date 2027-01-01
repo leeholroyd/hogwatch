@@ -148,7 +148,15 @@ def delete_location(location_id: int) -> None:
 
 
 # ---------- hutches ----------
+def _clean_hutch_label(label) -> str:
+    label = (label or "").strip()
+    if not label:
+        raise ValueError("hutch label is required")
+    return label
+
+
 def create_hutch(label: str, notes: str = None, location_id: int = None) -> int:
+    label = _clean_hutch_label(label)
     with db() as conn:
         if location_id is None:
             location_id = default_location_id(conn)
@@ -176,6 +184,20 @@ def get_hutch(hutch_id: int):
     with db() as conn:
         row = conn.execute("SELECT * FROM hutches WHERE id=?", (hutch_id,)).fetchone()
         return _row_to_dict(row)
+
+
+def update_hutch(hutch_id: int, label: str, notes: str = None) -> None:
+    """Rename a hutch. Hogs refer to it by id, so its occupants stay put."""
+    label = _clean_hutch_label(label)
+    with db() as conn:
+        row = conn.execute("SELECT location_id FROM hutches WHERE id=?", (hutch_id,)).fetchone()
+        if row is None:
+            raise ValueError("hutch not found")
+        if conn.execute(
+            "SELECT 1 FROM hutches WHERE label=? AND location_id=? AND id<>?", (label, row["location_id"], hutch_id)
+        ).fetchone():
+            raise ValueError("hutch label already exists")
+        conn.execute("UPDATE hutches SET label=?, notes=? WHERE id=?", (label, notes, hutch_id))
 
 
 def delete_hutch(hutch_id: int) -> None:
